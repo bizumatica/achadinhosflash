@@ -1,0 +1,146 @@
+{{- /* ==========================================================================
+     HOMEPAGE CUSTOMIZADA — ACHADINHOS FLASH (v2 — DRY)
+     Vitrine de ofertas recentes + atalhos rápidos por categorias e lojas.
+     ========================================================================== */ -}}
+
+{{- $ofertas := sort (where site.RegularPages "Section" "ofertas") "Date" "desc" -}}
+{{- $vitrine := first 6 $ofertas -}}
+
+{{- /* Partial interno inline via define para evitar repetição de cabeçalho e chips */ -}}
+{{- define "af_section_header" -}}
+  <div class="flex items-center justify-between gap-4">
+    <h2 class="text-xl font-bold text-neutral-900 dark:text-neutral-100">
+      {{ .title }}
+    </h2>
+    {{- if and .ctaLabel .ctaUrl -}}
+      <a href="{{ .ctaUrl | relURL }}" class="text-sm font-medium underline underline-offset-4">
+        {{ .ctaLabel }}
+      </a>
+    {{- end -}}
+  </div>
+{{- end -}}
+
+{{- define "af_taxonomy_chips" -}}
+  {{- with .tax -}}
+    {{- $chipClass := $.chipClass -}}
+    <div class="flex flex-wrap gap-2">
+      {{- range $name, $items := . -}}
+        {{- $termPage := $items.Page -}}
+        {{- if not $termPage -}}
+          {{- $termPage = site.GetPage (printf "/%s/%s" $.prefix ($name | urlize)) -}}
+        {{- end -}}
+        {{- if and $termPage $termPage.Title $termPage.RelPermalink -}}
+          <a href="{{ $termPage.RelPermalink }}" class="{{ $chipClass }}">
+            <span>{{ $termPage.Title | plainify }}</span>
+            <span class="text-xs opacity-70">({{ len $items }})</span>
+          </a>
+        {{- end -}}
+      {{- end -}}
+    </div>
+  {{- end -}}
+{{- end -}}
+
+<section class="mt-8 space-y-10">
+  {{- /* 1. ATALHOS RÁPIDOS POR CATEGORIAS E LOJAS */ -}}
+  <div class="space-y-4">
+    {{- template "af_section_header" (dict
+      "title" "Navegação rápida por categorias"
+      "ctaLabel" "Buscar tudo"
+      "ctaUrl" "/busca/"
+    ) -}}
+
+    {{- template "af_taxonomy_chips" (dict
+      "tax" site.Taxonomies.categories
+      "prefix" "categorias"
+      "chipClass" "inline-flex items-center gap-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 px-3 py-1.5 text-sm font-medium hover:bg-neutral-100 dark:hover:bg-neutral-800"
+    ) -}}
+
+    {{- with site.Taxonomies.stores -}}
+      <div class="pt-2">
+        <h3 class="text-sm font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400 mb-2">
+          Lojas
+        </h3>
+        {{- template "af_taxonomy_chips" (dict
+          "tax" .
+          "prefix" "lojas"
+          "chipClass" "inline-flex items-center gap-1.5 rounded-full bg-neutral-100 dark:bg-neutral-800 px-3 py-1 text-sm hover:opacity-85"
+        ) -}}
+      </div>
+    {{- end -}}
+  </div>
+
+  {{- /* 2. VITRINE DE OFERTAS RECENTES */ -}}
+  <div class="space-y-4">
+    {{- template "af_section_header" (dict
+      "title" "Últimas ofertas verificadas"
+      "ctaLabel" "Ver todas as ofertas"
+      "ctaUrl" "/ofertas/"
+    ) -}}
+
+    {{- if gt (len $vitrine) 0 -}}
+      <div class="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+        {{- range $vitrine -}}
+          {{- $loja := "" -}}
+          {{- with .Params.stores -}}
+            {{- if reflect.IsSlice . -}}
+              {{- if gt (len .) 0 -}}{{- $loja = index . 0 -}}{{- end -}}
+            {{- else -}}
+              {{- $loja = printf "%v" . -}}
+            {{- end -}}
+          {{- end -}}
+          {{- $loja = $loja | plainify | strings.TrimSpace -}}
+
+          {{- $preco := "" -}}
+          {{- with .Params.preco_por -}}
+            {{- $preco = printf "%v" . | plainify | strings.TrimSpace -}}
+          {{- end -}}
+
+          <article class="flex flex-col justify-between rounded-xl border border-neutral-200 dark:border-neutral-700 p-4">
+<div class="space-y-2">
+                {{- $thumb := .Resources.GetMatch "feature*" -}}
+                {{- if $thumb -}}
+                  <a href="{{ .RelPermalink }}" class="block overflow-hidden rounded-lg mb-3 aspect-[3/2] bg-neutral-100 dark:bg-neutral-800">
+                    <img
+                      src="{{ $thumb.RelPermalink }}"
+                      alt="{{ .Title | plainify }}"
+                      loading="lazy"
+                      decoding="async"
+                      class="h-full w-full object-cover"
+                    />
+                  </a>
+                {{- end -}}
+              {{- if ne $loja "" -}}
+                <span class="inline-block text-xs font-semibold uppercase tracking-wide text-neutral-500 dark:text-neutral-400">
+                  {{ $loja }}
+                </span>
+              {{- end -}}
+
+              <h3 class="text-base font-bold leading-snug">
+                <a href="{{ .RelPermalink }}" class="hover:underline">
+                  {{ .Title | plainify }}
+                </a>
+              </h3>
+
+              {{- if ne $preco "" -}}
+                <p class="text-lg font-extrabold text-neutral-900 dark:text-neutral-100">
+                  {{ $preco }}
+                </p>
+              {{- end -}}
+            </div>
+
+            <div class="mt-4 pt-3 border-t border-neutral-100 dark:border-neutral-800 flex items-center justify-between text-xs">
+              <span>Atualizado em {{ .Date.Format "02/01/2006" }}</span>
+              <a href="{{ .RelPermalink }}" class="font-semibold underline underline-offset-4">
+                Ver oferta
+              </a>
+            </div>
+          </article>
+        {{- end -}}
+      </div>
+    {{- else -}}
+      <div class="rounded-xl border border-dashed border-neutral-300 dark:border-neutral-700 p-6 text-sm text-neutral-600 dark:text-neutral-400">
+        Nenhuma oferta publicada no momento. As próximas ofertas verificadas aparecerão aqui assim que entrarem no ar.
+      </div>
+    {{- end -}}
+  </div>
+</section>

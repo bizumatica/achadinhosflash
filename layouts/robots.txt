@@ -1,0 +1,27 @@
+# ==============================================================================
+# ROBOTS.TXT — ACHADINHOS FLASH
+# Gerado dinamicamente pelo Hugo a partir de layouts/robots.txt
+# ==============================================================================
+
+# Regra padrão para mecanismos de busca e previews sociais (Google, Bing, Pinterest, WhatsApp, Telegram)
+User-agent: *
+Allow: /
+
+# Bloqueia arquivos internos do motor de busca estático e arquivos de infraestrutura
+Disallow: /pagefind/
+Disallow: /_headers
+Disallow: /_redirects
+
+# Evita rastreamento duplicado por parâmetros de busca interna ou rastreamento de campanha
+Disallow: /busca?*
+Disallow: /*?q=*
+Disallow: /*?utm_*
+Disallow: /*?fbclid=*
+Disallow: /*?gclid=*
+
+# Nota: /busca/, /lojas/*, /categorias/* e /etiquetas/* permanecem acessíveis ao
+# rastreamento para que os robôs possam ler a meta tag <meta name="robots" content="noindex, follow">
+# quando aplicável, sem gerar erros de "Bloqueado pelo robots.txt" no Search Console.
+
+# Mapa oficial do site
+Sitemap: {{ "sitemap.xml" | absURL }}

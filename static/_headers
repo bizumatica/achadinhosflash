@@ -1,0 +1,42 @@
+# ==============================================================================
+# CLOUDFLARE PAGES — HEADERS DE SEGURANÇA, CSP E POLÍTICAS DE CACHE
+# Copiado pelo Hugo para public/_headers durante o build.
+# ==============================================================================
+
+/*
+  # Impede que o site seja embutido em iframes externos (proteção contra clickjacking)
+  X-Frame-Options: DENY
+
+  # Bloqueia MIME-sniffing no navegador
+  X-Content-Type-Options: nosniff
+
+  # Envia origem completa apenas dentro do próprio site; apenas domínio para externos
+  Referrer-Policy: strict-origin-when-cross-origin
+
+  # Desativa APIs sensíveis do navegador não utilizadas pelo portal
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
+
+  # Força HTTPS por 1 ano em todo o domínio
+  Strict-Transport-Security: max-age=31536000; includeSubDomains; preload
+
+  # Content Security Policy (CSP):
+  # - 'wasm-unsafe-eval' e worker-src blob: são obrigatórios para o motor WebAssembly do Pagefind
+  # - 'unsafe-inline' permite os scripts e estilos inline nativos do tema Blowfish
+  # - img-src https: permite exibir imagens externas caso necessário
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self';
+
+# Arquivo manifesto do Pagefind: cache curto (60s) para que novas ofertas
+# apareçam na busca imediatamente após cada deploy no Cloudflare Pages
+/pagefind/pagefind-entry.json
+  Cache-Control: public, max-age=60, must-revalidate
+
+# Fragmentos de índice e binário WASM do Pagefind (possuem hash interno no nome)
+/pagefind/*
+  Cache-Control: public, max-age=604800
+
+# Ativos visuais estáticos e imagens WebP processadas pelo Hugo (cache de 30 dias)
+/img/*
+  Cache-Control: public, max-age=2592000
+
+/ofertas/*/*.webp
+  Cache-Control: public, max-age=2592000

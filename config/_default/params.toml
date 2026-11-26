@@ -4,7 +4,11 @@ colorScheme = "slate"
 defaultAppearance = "light"
 autoSwitchAppearance = false
 customCSS = ["css/custom.css"]
-description = "As melhores promoções relâmpago, cupons verificados e achadinhos das maiores lojas online."
+description = "Curadoria diária de promoções relâmpago, descontos verificados e achadinhos das maiores lojas online do Brasil."
+
+# Desativa a busca nativa baseada em Fuse.js/index.json;
+# o botão de busca e o atalho Ctrl+K / Cmd+K serão ligados ao Pagefind via layouts/.
+enableSearch = false
 
 [page404]
   enableQuotes = false
@@ -14,13 +18,13 @@ description = "As melhores promoções relâmpago, cupons verificados e achadinh
   showTitle = true
 
 [homepage]
-  layout = "page"
-  showRecent = true
+  layout = "custom"
+  showRecent = false
   showRecentItems = 12
   cardView = true
   cardViewScreenWidth = false
 
-# Controla a página /ofertas, /categories e /stores
+# Controla as listagens de /ofertas/, /categorias/ e /lojas/
 [list]
   showCards = true
   groupByYear = false
@@ -34,15 +38,15 @@ description = "As melhores promoções relâmpago, cupons verificados e achadinh
   showDate = true
   showViews = false
   showReadingTime = false
-  showTableOfContents = true
+  showTableOfContents = false
   showAuthor = false
   showTaxonomies = true
   sharingLinks = ["whatsapp", "telegram", "pinterest"]
 
 [author]
   name = "Achadinhos Flash"
-  headline = "Curadoria diária de ofertas relâmpago e cupons verificados"
-  bio = "Seleção independente das melhores promoções e descontos da internet."
+  headline = "Curadoria diária de ofertas relâmpago e achadinhos verificados"
+  bio = "Seleção independente das melhores promoções e descontos das principais lojas online."
   links = [
     { instagram = "https://www.instagram.com/portalachadinhosflash/" },
     { pinterest = "https://br.pinterest.com/achadinhosflashoficial/" },

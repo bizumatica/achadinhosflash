@@ -4,17 +4,44 @@ defaultContentLanguage = 'pt-br'
 title = 'Achadinhos Flash'
 
 enableRobotsTXT = true
+ignoreLogs = ['warning-mod-incompatible']
 
 [pagination]
   pagerSize = 15
 
+# Mantém as chaves internas no front matter (categories, stores, tags)
+# para preservar compatibilidade com templates, shortcodes e scripts.
 [taxonomies]
   category = 'categories'
   tag = 'tags'
   store = 'stores'
 
+# Traduz as URLs públicas das taxonomias para pt-BR
+[permalinks]
+  [permalinks.taxonomy]
+    categories = '/categorias/'
+    stores = '/lojas/'
+    tags = '/etiquetas/'
+  [permalinks.term]
+    categories = '/categorias/:slug/'
+    stores = '/lojas/:slug/'
+    tags = '/etiquetas/:slug/'
+
+# Outputs limpos (sem index.json legado, pois a busca será via Pagefind)
+[outputs]
+  home = ['HTML', 'RSS']
+  section = ['HTML', 'RSS']
+  taxonomy = ['HTML', 'RSS']
+  term = ['HTML', 'RSS']
+  page = ['HTML']
+
+[sitemap]
+  changefreq = 'daily'
+  filename = 'sitemap.xml'
+  priority = 0.7
+
 [module]
-  # Montagens do seu projeto local (precedência máxima)
+  # Montagens do projeto local (precedência máxima)
   [[module.mounts]]
     source = "content"
     target = "content"

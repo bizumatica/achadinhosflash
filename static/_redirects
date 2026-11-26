@@ -1,0 +1,15 @@
+# ==============================================================================
+# CLOUDFLARE PAGES — REDIRECIONAMENTOS 301 (SEO E CANONICALIZAÇÃO)
+# Copiado pelo Hugo para public/_redirects durante o build.
+# ==============================================================================
+
+# Redireciona as URLs antigas das taxonomias (em inglês) para os novos slugs em pt-BR
+/stores/        /lojas/            301
+/stores/*       /lojas/:splat      301
+/categories/    /categorias/       301
+/categories/*   /categorias/:splat 301
+/tags/          /etiquetas/        301
+/tags/*         /etiquetas/:splat  301
+
+# Força o redirecionamento 301 do subdomínio www para o domínio raiz (apex)
+https://www.achadinhosflash.net.br/* https://achadinhosflash.net.br/:splat 301!

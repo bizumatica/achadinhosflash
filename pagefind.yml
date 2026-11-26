@@ -1,0 +1,9 @@
+site: public
+output_subdir: pagefind
+force_language: pt-br
+root_selector: main
+exclude_selectors:
+  - "header"
+  - "nav"
+  - "#site-footer"
+  - "[data-pagefind-ignore]"

@@ -7,7 +7,7 @@
 
   {{- $recentes := first 3 (where site.RegularPages "Section" "ofertas") -}}
 
-  <section class="flex flex-col items-center justify-center py-12 text-center" aria-labelledby="error-404-title">
+  <section data-pagefind-ignore="all" class="flex flex-col items-center justify-center py-12 text-center" aria-labelledby="error-404-title">
     <span class="badge-discount mb-4">Erro 404</span>
 
     <h1 id="error-404-title" class="mb-3 text-3xl sm:text-4xl font-extrabold text-neutral-900 dark:text-neutral">

@@ -1,40 +1,57 @@
-/* Utilitários para Achadinhos Flash */
-.btn-affiliate {
-  @apply block w-full sm:w-max px-8 py-4 mt-6 mx-auto sm:mx-0 text-lg font-bold text-white bg-primary-600 hover:bg-primary-700 active:scale-95 rounded-xl shadow-lg transition-transform text-center no-underline !important;
-}
-
-.badge-discount {
-  @apply inline-block px-3 py-1 text-xs font-black text-red-700 bg-red-100 dark:bg-red-950 dark:text-red-300 rounded-md uppercase tracking-wider mb-2;
-}
-/* Sobrescrita das variáveis RGB nativas do Blowfish */
+/* ============================================================================
+   1. SOBRESCRITA DA PALETA RGB NATIVA DO BLOWFISH (50 AO 950)
+   ============================================================================ */
 :root {
-  /* Tons neutros (fundo e texto no modo claro/escuro) - Opcional */
-  /* --color-neutral: 255, 255, 255; */
-
-  /* Paleta Primária (Ex: Laranja/Vermelho vibrante para urgência de ofertas) */
+  /* Paleta Primária (Laranja de urgência calibrado para contraste WCAG AA) */
   --color-primary-50: 255, 247, 237;
   --color-primary-100: 255, 237, 213;
   --color-primary-200: 254, 215, 170;
   --color-primary-300: 253, 186, 116;
   --color-primary-400: 251, 146, 60;
-  --color-primary-500: 249, 115, 22;  /* Cor principal */
-  --color-primary-600: 234, 88, 12;   /* Hover e botões (.btn-affiliate) */
-  --color-primary-700: 194, 65, 12;
-  --color-primary-800: 154, 52, 18;
+  --color-primary-500: 249, 115, 22;
+  --color-primary-600: 234, 88, 12;
+  --color-primary-700: 194, 65, 12;   /* Base do CTA: contraste 5.18:1 com branco */
+  --color-primary-800: 154, 52, 18;   /* Hover do CTA: contraste 7.36:1 com branco */
   --color-primary-900: 124, 45, 18;
+  --color-primary-950: 67, 20, 7;     /* Fundo de destaque no modo escuro */
 
-  /* Paleta Secundária (Destaques complementares e tags) */
-  --color-secondary-500: 16, 185, 129; /* Verde esmeralda para economia/desconto */
+  /* Paleta Secundária (Verde esmeralda para economia/desconto) */
+  --color-secondary-500: 16, 185, 129;
   --color-secondary-600: 5, 150, 105;
   --color-secondary-700: 4, 120, 87;
 }
 
-/* Utilitários de Afiliados usando a paleta customizada */
+/* ============================================================================
+   2. COMPONENTES DA FICHA DE OFERTA E CONVERSÃO (AFILIADOS)
+   ============================================================================ */
+
+/* Botão CTA principal: contraste AA garantido e sem margem fixa com !important */
 .btn-affiliate {
-  @apply block w-full sm:w-max px-8 py-4 mt-6 mx-auto sm:mx-0 text-lg font-bold text-white bg-primary-600 hover:bg-primary-700 active:scale-95 rounded-xl shadow-lg transition-transform text-center no-underline !important;
+  @apply block w-full sm:w-max px-8 py-4 mx-auto sm:mx-0 text-lg font-bold rounded-xl shadow-md transition-all duration-150 text-center;
+  background-color: rgb(var(--color-primary-700));
+  color: #ffffff !important;
+  text-decoration: none !important;
 }
 
-/* Rodapé: espaçamento no desktop e centralização completa no mobile */
+.btn-affiliate:hover,
+.btn-affiliate:focus-visible {
+  background-color: rgb(var(--color-primary-800));
+  color: #ffffff !important;
+  text-decoration: none !important;
+}
+
+.btn-affiliate:active {
+  transform: scale(0.98);
+}
+
+/* Selo de verificação de preço */
+.badge-discount {
+  @apply inline-flex items-center gap-1 px-2.5 py-1 text-xs font-extrabold text-red-800 bg-red-100 dark:bg-red-950 dark:text-red-200 rounded-md uppercase tracking-wider;
+}
+
+/* ============================================================================
+   3. RODAPÉ RESPONSIVO (DESKTOP & MOBILE)
+   ============================================================================ */
 #site-footer nav ul {
   display: flex;
   flex-wrap: wrap;
@@ -47,7 +64,6 @@
 }
 
 @media (max-width: 639px) {
-  /* Centraliza o menu de páginas institucionais no mobile */
   #site-footer nav ul {
     flex-direction: column;
     justify-content: center;
@@ -57,10 +73,72 @@
     padding-left: 0;
   }
 
-  /* Centraliza a fileira de ícones sociais no mobile */
-  #site-footer div:has(> a[href*="instagram.com"]),
-  #site-footer .flex.flex-wrap {
+  /* Centraliza especificamente a barra de ícones sociais sem afetar outros blocos */
+  #site-footer div:has(> a[href*="instagram.com"]) {
     justify-content: center !important;
     width: 100%;
   }
+}
+
+/* ============================================================================
+   4. PAGEFIND UI — INTEGRAÇÃO COM TEMA CLARO/ESCURO DO BLOWFISH
+   ============================================================================ */
+
+/* Especificidade reforçada para vencer o :root de pagefind-ui.css carregado tardiamente */
+html #achadinhos-search-modal,
+html #pagefind-page-search {
+  --pagefind-ui-scale: 0.95;
+  --pagefind-ui-primary: rgb(var(--color-primary-700));
+  --pagefind-ui-text: rgb(var(--color-neutral-800));
+  --pagefind-ui-background: #ffffff;
+  --pagefind-ui-border: rgb(var(--color-neutral-200));
+  --pagefind-ui-tag: rgb(var(--color-neutral-100));
+  --pagefind-ui-border-width: 1px;
+  --pagefind-ui-border-radius: 12px;
+  --pagefind-ui-image-border-radius: 10px;
+  --pagefind-ui-image-box-ratio: 1 / 1;
+  --pagefind-ui-font: inherit;
+}
+
+html.dark #achadinhos-search-modal,
+html.dark #pagefind-page-search {
+  --pagefind-ui-primary: rgb(var(--color-primary-400));
+  --pagefind-ui-text: rgb(var(--color-neutral-100));
+  --pagefind-ui-background: rgb(var(--color-neutral-900));
+  --pagefind-ui-border: rgb(var(--color-neutral-700));
+  --pagefind-ui-tag: rgb(var(--color-neutral-800));
+}
+
+/* Input de busca e foco acessível */
+#achadinhos-search-modal .pagefind-ui__search-input,
+#pagefind-page-search .pagefind-ui__search-input {
+  color: var(--pagefind-ui-text) !important;
+  background-color: var(--pagefind-ui-background) !important;
+}
+
+#achadinhos-search-modal .pagefind-ui__search-input:focus-visible,
+#pagefind-page-search .pagefind-ui__search-input:focus-visible {
+  outline: 2px solid rgb(var(--color-primary-600));
+  outline-offset: 1px;
+}
+
+/* Miniatura quadrada sem distorção */
+#achadinhos-search-modal .pagefind-ui__result-thumb,
+#pagefind-page-search .pagefind-ui__result-thumb {
+  width: 84px !important;
+  height: 84px !important;
+  max-width: 84px !important;
+  max-height: 84px !important;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+/* Destaque do termo buscado (<mark>) com alto contraste */
+#achadinhos-search-modal .pagefind-ui__result-excerpt mark,
+#pagefind-page-search .pagefind-ui__result-excerpt mark {
+  background-color: rgba(var(--color-primary-500), 0.22);
+  color: inherit;
+  font-weight: 700;
+  padding: 0 0.2em;
+  border-radius: 4px;
 }

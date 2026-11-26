@@ -1,0 +1,76 @@
+{{- /* ==========================================================================
+     SITEMAP.XML — ACHADINHOS FLASH
+     Filtra páginas de erro (404), páginas com noindex: true e taxonomias rasas
+     (menos de 2 ofertas publicadas), garantindo alta qualidade no Search Console.
+     ========================================================================== */ -}}
+{{- printf "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\"?>" | safeHTML }}
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+  xmlns:xhtml="http://www.w3.org/1999/xhtml">
+  {{- range .Data.Pages }}
+    {{- /* 1. Aceita apenas Kinds indexáveis válidos (exclui 404.html e páginas de sistema) */ -}}
+    {{- $validKinds := slice "home" "page" "section" "taxonomy" "term" -}}
+    {{- if not (in $validKinds .Kind) }}{{ continue }}{{ end -}}
+
+    {{- /* 2. Ignora páginas explicitamente marcadas com noindex: true (ex: /busca/) */ -}}
+    {{- if .Params.noindex }}{{ continue }}{{ end -}}
+
+    {{- /* 3. Ignora a seção /ofertas/ caso ainda não tenha nenhuma oferta publicada */ -}}
+    {{- if and (eq .Kind "section") (eq .Section "ofertas") -}}
+      {{- if lt (len .RegularPages) 1 }}{{ continue }}{{ end -}}
+    {{- end -}}
+
+    {{- /* 4. Ignora termos individuais (/lojas/x/, /categorias/y/, /etiquetas/z/) com menos de 2 ofertas */ -}}
+    {{- if eq .Kind "term" -}}
+      {{- if lt (len .Pages) 2 }}{{ continue }}{{ end -}}
+    {{- end -}}
+
+    {{- /* 5. Ignora a raiz da taxonomia (/lojas/, /categorias/, /etiquetas/) se não houver
+            pelo menos 1 termo ativo com 2 ou mais ofertas */ -}}
+    {{- if eq .Kind "taxonomy" -}}
+      {{- $activeTerms := 0 -}}
+      {{- range .Pages -}}
+        {{- if ge (len .Pages) 2 -}}
+          {{- $activeTerms = add $activeTerms 1 -}}
+        {{- end -}}
+      {{- end -}}
+      {{- if lt $activeTerms 1 }}{{ continue }}{{ end -}}
+    {{- end -}}
+
+    {{- /* 6. Define prioridade e frequência de atualização por tipo de rota */ -}}
+    {{- $priority := 0.5 -}}
+    {{- $changefreq := "weekly" -}}
+    {{- if .IsHome -}}
+      {{- $priority = 1.0 -}}
+      {{- $changefreq = "daily" -}}
+    {{- else if and (eq .Kind "page") (eq .Section "ofertas") -}}
+      {{- $priority = 0.9 -}}
+      {{- $changefreq = "daily" -}}
+    {{- else if and (eq .Kind "section") (eq .Section "ofertas") -}}
+      {{- $priority = 0.8 -}}
+      {{- $changefreq = "daily" -}}
+    {{- else if or (eq .Kind "term") (eq .Kind "taxonomy") -}}
+      {{- $priority = 0.6 -}}
+      {{- $changefreq = "daily" -}}
+    {{- else -}}
+      {{- $priority = 0.3 -}}
+      {{- $changefreq = "monthly" -}}
+    {{- end -}}
+
+    {{- /* 7. Resolve lastmod com fallback seguro para .Date (evita omissão em shallow clones) */ -}}
+    {{- $lastmod := .Lastmod -}}
+    {{- if $lastmod.IsZero -}}
+      {{- $lastmod = .Date -}}
+    {{- end -}}
+
+    {{- if .Permalink }}
+  <url>
+    <loc>{{ .Permalink }}</loc>
+    {{- if not $lastmod.IsZero }}
+    <lastmod>{{ safeHTML ($lastmod.Format "2006-01-02T15:04:05-07:00") }}</lastmod>
+    {{- end }}
+    <changefreq>{{ $changefreq }}</changefreq>
+    <priority>{{ printf "%.1f" $priority }}</priority>
+  </url>
+    {{- end -}}
+  {{- end }}
+</urlset>

@@ -1,6 +1,10 @@
 # ==========================================
 # MENU PRINCIPAL (CABEÇALHO)
 # ==========================================
+# Nota: pageRef aponta para o caminho em content/ (/stores e /categories);
+# o Hugo converte automaticamente os links finais para /lojas/ e /categorias/
+# conforme definido em [permalinks] no hugo.toml.
+
 [[main]]
   name = "Todas as Ofertas"
   pageRef = "/ofertas"
@@ -15,6 +19,13 @@
   name = "Categorias"
   pageRef = "/categories"
   weight = 30
+
+[[main]]
+  pre = "search"
+  name = "Buscar"
+  title = "Buscar ofertas (Ctrl+K ou ⌘K)"
+  pageRef = "/busca"
+  weight = 40
 
 # ==========================================
 # MENU DO RODAPÉ — PÁGINAS INSTITUCIONAIS

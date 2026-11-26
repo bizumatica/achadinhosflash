@@ -1,0 +1,163 @@
+{{- /* ==========================================================================
+     MODAL GLOBAL DE BUSCA (Ctrl+K / Cmd+K + Ícone do Cabeçalho)
+     Usa o elemento nativo <dialog> (acessibilidade, foco preso e ESC nativo)
+     e carrega os assets do Pagefind apenas sob demanda (lazy-load) ao abrir.
+     ========================================================================== */ -}}
+<dialog
+  id="achadinhos-search-modal"
+  data-pagefind-ignore="all"
+  aria-label="Buscar ofertas"
+  class="w-[94vw] max-w-3xl max-h-[85vh] rounded-2xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-neutral-900 dark:text-neutral-100 p-0 shadow-2xl backdrop:bg-neutral-950/60 backdrop:backdrop-blur-xs"
+>
+  {{- /* Barra superior do modal com link para /busca/ e botão de fechar */ -}}
+  <div class="flex items-center justify-between px-5 py-3.5 border-b border-neutral-200 dark:border-neutral-800">
+    <span class="text-sm font-bold flex items-center gap-2">
+      <span aria-hidden="true">🔍</span> Buscar no Achadinhos Flash
+    </span>
+    <div class="flex items-center gap-2">
+      <a href="{{ "busca/" | relURL }}" class="text-xs text-primary-600 dark:text-primary-400 hover:underline">
+        Página completa
+      </a>
+      <button
+        type="button"
+        id="achadinhos-search-close"
+        aria-label="Fechar busca (ESC)"
+        class="px-2.5 py-1 text-xs font-mono rounded-md bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 cursor-pointer"
+      >
+        ESC
+      </button>
+    </div>
+  </div>
+
+  {{- /* Área rolável de input e resultados */ -}}
+  <div class="p-5 overflow-y-auto max-h-[calc(85vh-3.5rem)]">
+    <div id="pagefind-modal-container"></div>
+
+    {{- /* Fallback caso o índice não exista em ambiente de desenvolvimento */ -}}
+    <div id="pagefind-modal-fallback" hidden class="p-4 rounded-xl border border-amber-300 bg-amber-50 dark:bg-amber-950/40 dark:border-amber-800 text-sm text-amber-900 dark:text-amber-200">
+      Busca indisponível no modo <code>hugo server</code> sem índice gerado. Acesse <a href="{{ "busca/" | relURL }}" class="underline font-semibold">/busca/</a> ou rode <code>./scripts/build-busca.sh --serve</code>.
+    </div>
+  </div>
+</dialog>
+
+<script>
+  // Dicionário global de tradução do Pagefind UI (compartilhado com /busca/)
+  window.ACHADINHOS_PF_I18N = {
+    placeholder: 'Buscar produtos, marcas ou lojas...',
+    clear_search: 'Limpar',
+    load_more: 'Carregar mais ofertas',
+    search_label: 'Buscar no Achadinhos Flash',
+    filters_label: 'Filtrar por',
+    zero_results: 'Nenhuma oferta encontrada para [SEARCH_TERM]',
+    many_results: '[COUNT] ofertas encontradas para [SEARCH_TERM]',
+    one_result: '1 oferta encontrada para [SEARCH_TERM]',
+    alt_search: 'Nenhum resultado para [SEARCH_TERM]. Exibindo resultados para [DIFFERENT_TERM]',
+    search_suggestion: 'Nenhum resultado para [SEARCH_TERM]. Tente buscar por:',
+    searching: 'Buscando por [SEARCH_TERM]...'
+  };
+
+  (function () {
+    const modal = document.getElementById('achadinhos-search-modal');
+    const closeBtn = document.getElementById('achadinhos-search-close');
+    const fallback = document.getElementById('pagefind-modal-fallback');
+    if (!modal) return;
+
+    let initialized = false;
+    let loading = false;
+
+    // Move o foco do teclado diretamente para a caixa de texto ao abrir o modal
+    function focusInput() {
+      const input = modal.querySelector('.pagefind-ui__search-input');
+      if (input) input.focus();
+    }
+
+    // Injeta CSS e JS do Pagefind apenas na primeira abertura (preserva LCP/CWV)
+    function loadPagefindAssets() {
+      if (initialized || loading) {
+        setTimeout(focusInput, 40);
+        return;
+      }
+      loading = true;
+
+      if (!document.querySelector('link[data-pagefind-css]')) {
+        const link = document.createElement('link');
+        link.rel = 'stylesheet';
+        link.href = '{{ "pagefind/pagefind-ui.css" | relURL }}';
+        link.setAttribute('data-pagefind-css', '1');
+        document.head.appendChild(link);
+      }
+
+      const initUI = () => {
+        if (typeof PagefindUI === 'undefined') {
+          if (fallback) fallback.hidden = false;
+          loading = false;
+          return;
+        }
+        new PagefindUI({
+          element: '#pagefind-modal-container',
+          bundlePath: '{{ "pagefind/" | relURL }}',
+          showImages: true,
+          showSubResults: false,
+          translations: window.ACHADINHOS_PF_I18N
+        });
+        initialized = true;
+        loading = false;
+        setTimeout(focusInput, 60);
+      };
+
+      if (typeof PagefindUI !== 'undefined') {
+        initUI();
+        return;
+      }
+
+      const script = document.createElement('script');
+      script.src = '{{ "pagefind/pagefind-ui.js" | relURL }}';
+      script.onload = initUI;
+      script.onerror = () => {
+        if (fallback) fallback.hidden = false;
+        loading = false;
+      };
+      document.head.appendChild(script);
+    }
+
+    // Abre o modal nativo ou redireciona para /busca/ em navegadores muito antigos
+    function openSearchModal() {
+      if (typeof modal.showModal === 'function') {
+        if (!modal.open) modal.showModal();
+        loadPagefindAssets();
+      } else {
+        window.location.href = '{{ "busca/" | relURL }}';
+      }
+    }
+
+    // Intercepta o clique no item "Buscar" do cabeçalho (desktop e menu mobile)
+    document.querySelectorAll('header a[href$="/busca/"]').forEach((link) => {
+      link.addEventListener('click', (e) => {
+        e.preventDefault();
+        openSearchModal();
+      });
+    });
+
+    // Atalho global de teclado: Ctrl+K (Linux/Windows) ou Cmd+K (macOS)
+    document.addEventListener('keydown', (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        if (modal.open) {
+          modal.close();
+        } else {
+          openSearchModal();
+        }
+      }
+    });
+
+    // Botão explícito de fechamento
+    if (closeBtn) {
+      closeBtn.addEventListener('click', () => modal.close());
+    }
+
+    // Fecha o modal ao clicar na área escura externa (backdrop)
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal) modal.close();
+    });
+  })();
+</script>

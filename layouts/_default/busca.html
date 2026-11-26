@@ -1,0 +1,67 @@
+{{ define "main" }}
+  {{- /* data-pagefind-ignore="all" impede que a própria página de busca indexe a si mesma */ -}}
+  <section data-pagefind-ignore="all" class="max-w-4xl mx-auto py-8" aria-labelledby="page-search-title">
+    <header class="mb-6">
+      <h1 id="page-search-title" class="text-3xl sm:text-4xl font-extrabold text-neutral-900 dark:text-neutral mb-2">
+        {{ .Title }}
+      </h1>
+      <p class="text-base text-neutral-600 dark:text-neutral-400 m-0">
+        Digite o nome do produto, marca ou filtre por loja e categoria (atalho rápido: <kbd class="px-1.5 py-0.5 text-xs font-mono bg-neutral-200 dark:bg-neutral-700 rounded">Ctrl+K</kbd> ou <kbd class="px-1.5 py-0.5 text-xs font-mono bg-neutral-200 dark:bg-neutral-700 rounded">⌘K</kbd>).
+      </p>
+    </header>
+
+    {{- /* Carrega a folha de estilos base do Pagefind UI */ -}}
+    <link rel="stylesheet" href="{{ "pagefind/pagefind-ui.css" | relURL }}">
+
+    {{- /* Contêiner onde a interface interativa do Pagefind será montada */ -}}
+    <div id="pagefind-page-search" class="min-h-[260px]"></div>
+
+    {{- /* Mensagem de aviso exibida caso o usuário rode 'hugo server' sem ter gerado public/pagefind/ */ -}}
+    <div id="pagefind-page-fallback" hidden class="p-4 rounded-xl border border-amber-300 bg-amber-50 dark:bg-amber-950/40 dark:border-amber-800 text-sm text-amber-900 dark:text-amber-200">
+      Índice de busca ainda não gerado neste ambiente. Execute <code>./scripts/build-busca.sh --serve</code> para testar localmente.
+    </div>
+
+    {{- /* Carrega a biblioteca JS do Pagefind com defer para não bloquear o parsing do HTML */ -}}
+    <script src="{{ "pagefind/pagefind-ui.js" | relURL }}" defer></script>
+    <script>
+      window.addEventListener('DOMContentLoaded', function () {
+        const fallback = document.getElementById('pagefind-page-fallback');
+
+        // Valida se o script do Pagefind carregou corretamente; caso contrário, ativa o fallback
+        if (typeof PagefindUI === 'undefined') {
+          if (fallback) fallback.hidden = false;
+          return;
+        }
+
+        // Inicializa o Pagefind UI com filtros abertos por Loja e Categoria e textos em pt-BR
+        const ui = new PagefindUI({
+          element: '#pagefind-page-search',
+          bundlePath: '{{ "pagefind/" | relURL }}',
+          showImages: true,
+          showSubResults: false,
+          openFilters: ['Loja', 'Categoria'],
+          translations: window.ACHADINHOS_PF_I18N || {
+            placeholder: 'Buscar produtos, marcas ou lojas...',
+            clear_search: 'Limpar',
+            load_more: 'Carregar mais ofertas',
+            search_label: 'Buscar no Achadinhos Flash',
+            filters_label: 'Filtrar por',
+            zero_results: 'Nenhuma oferta encontrada para [SEARCH_TERM]',
+            many_results: '[COUNT] ofertas encontradas para [SEARCH_TERM]',
+            one_result: '1 oferta encontrada para [SEARCH_TERM]',
+            alt_search: 'Nenhum resultado para [SEARCH_TERM]. Exibindo resultados para [DIFFERENT_TERM]',
+            search_suggestion: 'Nenhum resultado para [SEARCH_TERM]. Tente buscar por:',
+            searching: 'Buscando por [SEARCH_TERM]...'
+          }
+        });
+
+        // Permite abrir a página já pesquisando via query string (ex: /busca/?q=air+fryer)
+        const params = new URLSearchParams(window.location.search);
+        const initialQuery = params.get('q');
+        if (initialQuery) {
+          ui.triggerSearch(initialQuery);
+        }
+      });
+    </script>
+  </section>
+{{ end }}
