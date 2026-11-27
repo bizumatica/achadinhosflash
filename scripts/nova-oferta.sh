@@ -80,6 +80,7 @@ official_categories = {
     "Moda e Vestuário",
     "Esporte e Saúde",
     "Papelaria e Livros",
+    "Mercado e Alimentos"
 }
 
 official_stores = {
@@ -378,7 +379,8 @@ echo "  5) Beleza e Cuidados Pessoais"
 echo "  6) Moda e Vestuário"
 echo "  7) Esporte e Saúde"
 echo "  8) Papelaria e Livros"
-read -rp "3. Escolha a categoria (1-8): " CAT_RAW
+echo "  9) Mercado e Alimentos"
+read -rp "3. Escolha a categoria (1-9): " CAT_RAW
 CAT_KEY=$(printf '%s' "$(trim "$CAT_RAW")" | tr '[:upper:]' '[:lower:]')
 case "$CAT_KEY" in
   1|casa*)                  CATEGORIA="Casa e Cozinha" ;;
@@ -389,6 +391,7 @@ case "$CAT_KEY" in
   6|moda*|vest*)            CATEGORIA="Moda e Vestuário" ;;
   7|esporte*|saude*)        CATEGORIA="Esporte e Saúde" ;;
   8|papelaria*|livro*)      CATEGORIA="Papelaria e Livros" ;;
+  9|mercado*|alimentos*)      CATEGORIA="Mercado e Alimentos" ;;
   *)
     echo "❌ Categoria inválida: '$CAT_RAW'. Escolha um número de 1 a 8." >&2
     exit 1
@@ -409,7 +412,7 @@ import sys, unicodedata, re
 forbidden = {
     "casa-e-cozinha", "celulares-e-eletronicos", "informatica-e-gamer",
     "ferramentas-e-automotivo", "beleza-e-cuidados-pessoais",
-    "moda-e-vestuario", "esporte-e-saude", "papelaria-e-livros",
+    "moda-e-vestuario", "esporte-e-saude", "papelaria-e-livros", "mercado-e-alimentos",
     "amazon", "mercado-livre", "shopee", "aliexpress", "magalu", "awin"
 }
 
