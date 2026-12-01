@@ -1,12 +1,10 @@
 {{- /* ==========================================================================
-     HOMEPAGE CUSTOMIZADA — ACHADINHOS FLASH (v2 — DRY)
-     Vitrine de ofertas recentes + atalhos rápidos por categorias e lojas.
+     HOMEPAGE CUSTOMIZADA — ACHADINHOS FLASH (DRY + PAGINAÇÃO + WCAG)
      ========================================================================== */ -}}
 
 {{- $ofertas := sort (where site.RegularPages "Section" "ofertas") "Date" "desc" -}}
-{{- $vitrine := first 6 $ofertas -}}
+{{- $paginator := .Paginate $ofertas 6 -}}
 
-{{- /* Partial interno inline via define para evitar repetição de cabeçalho e chips */ -}}
 {{- define "af_section_header" -}}
   <div class="flex items-center justify-between gap-4">
     <h2 class="text-xl font-bold text-neutral-900 dark:text-neutral-100">
@@ -69,74 +67,63 @@
     {{- end -}}
   </div>
 
-  {{- /* 2. VITRINE DE OFERTAS RECENTES */ -}}
-  <div class="space-y-4">
+  {{- /* 2. VITRINE DE OFERTAS RECENTES COM PAGINAÇÃO */ -}}
+  <div id="vitrine-ofertas" class="space-y-4 scroll-mt-24">
     {{- template "af_section_header" (dict
       "title" "Últimas ofertas verificadas"
       "ctaLabel" "Ver todas as ofertas"
       "ctaUrl" "/ofertas/"
     ) -}}
 
-    {{- if gt (len $vitrine) 0 -}}
+    {{- if gt (len $paginator.Pages) 0 -}}
       <div class="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
-        {{- range $vitrine -}}
-          {{- $loja := "" -}}
-          {{- with .Params.stores -}}
-            {{- if reflect.IsSlice . -}}
-              {{- if gt (len .) 0 -}}{{- $loja = index . 0 -}}{{- end -}}
-            {{- else -}}
-              {{- $loja = printf "%v" . -}}
-            {{- end -}}
-          {{- end -}}
-          {{- $loja = $loja | plainify | strings.TrimSpace -}}
-
-          {{- $preco := "" -}}
-          {{- with .Params.preco_por -}}
-            {{- $preco = printf "%v" . | plainify | strings.TrimSpace -}}
-          {{- end -}}
-
-          <article class="flex flex-col justify-between rounded-xl border border-neutral-200 dark:border-neutral-700 p-4">
-<div class="space-y-2">
-                {{- $thumb := .Resources.GetMatch "feature*" -}}
-                {{- if $thumb -}}
-                  <a href="{{ .RelPermalink }}" class="block overflow-hidden rounded-lg mb-3 aspect-[3/2] bg-neutral-100 dark:bg-neutral-800">
-                    <img
-                      src="{{ $thumb.RelPermalink }}"
-                      alt="{{ .Title | plainify }}"
-                      loading="lazy"
-                      decoding="async"
-                      class="h-full w-full object-cover"
-                    />
-                  </a>
-                {{- end -}}
-              {{- if ne $loja "" -}}
-                <span class="inline-block text-xs font-semibold uppercase tracking-wide text-neutral-500 dark:text-neutral-400">
-                  {{ $loja }}
-                </span>
-              {{- end -}}
-
-              <h3 class="text-base font-bold leading-snug">
-                <a href="{{ .RelPermalink }}" class="hover:underline">
-                  {{ .Title | plainify }}
-                </a>
-              </h3>
-
-              {{- if ne $preco "" -}}
-                <p class="text-lg font-extrabold text-neutral-900 dark:text-neutral-100">
-                  {{ $preco }}
-                </p>
-              {{- end -}}
-            </div>
-
-            <div class="mt-4 pt-3 border-t border-neutral-100 dark:border-neutral-800 flex items-center justify-between text-xs">
-              <span>Atualizado em {{ .Date.Format "02/01/2006" }}</span>
-              <a href="{{ .RelPermalink }}" class="font-semibold underline underline-offset-4">
-                Ver oferta
-              </a>
-            </div>
-          </article>
+        {{- range $idx, $item := $paginator.Pages -}}
+          {{- partial "ofertas/item.html" (dict
+            "page" $item
+            "variant" "card"
+            "headingLevel" "h3"
+            "eager" (lt $idx 2)
+          ) -}}
         {{- end -}}
       </div>
+
+      {{- if gt $paginator.TotalPages 1 -}}
+        <nav aria-label="Paginação de ofertas" class="af-pagination">
+          <span class="af-pagination__meta">
+            Página {{ $paginator.PageNumber }} de {{ $paginator.TotalPages }} ({{ $paginator.TotalNumberOfElements }} ofertas)
+          </span>
+
+          <div class="af-pagination__controls">
+            {{- if $paginator.HasPrev -}}
+              <a href="{{ $paginator.Prev.URL }}#vitrine-ofertas" class="af-pagination__btn">
+                ← Anterior
+              </a>
+            {{- end -}}
+
+            {{- range $paginator.Pagers -}}
+              {{- if eq . $paginator -}}
+                <span aria-current="page" class="af-pagination__btn af-pagination__btn--active">
+                  {{ .PageNumber }}
+                </span>
+              {{- else -}}
+                <a
+                  href="{{ .URL }}#vitrine-ofertas"
+                  class="af-pagination__btn"
+                  aria-label="Ir para a página {{ .PageNumber }}"
+                >
+                  {{ .PageNumber }}
+                </a>
+              {{- end -}}
+            {{- end -}}
+
+            {{- if $paginator.HasNext -}}
+              <a href="{{ $paginator.Next.URL }}#vitrine-ofertas" class="af-pagination__btn">
+                Próxima →
+              </a>
+            {{- end -}}
+          </div>
+        </nav>
+      {{- end -}}
     {{- else -}}
       <div class="rounded-xl border border-dashed border-neutral-300 dark:border-neutral-700 p-6 text-sm text-neutral-600 dark:text-neutral-400">
         Nenhuma oferta publicada no momento. As próximas ofertas verificadas aparecerão aqui assim que entrarem no ar.

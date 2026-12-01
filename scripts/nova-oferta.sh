@@ -9,15 +9,8 @@
 #   1) Criar nova oferta (interativo, gera rascunho draft: true para revisão):
 #      ./scripts/nova-oferta.sh
 #
-#   2) Auditar ofertas e taxonomias (executado no CI do Cloudflare Pages):
+#   2) Auditar ofertas e taxonomias (executado no CI / validar-build.sh):
 #      ./scripts/nova-oferta.sh --check
-#
-# EXEMPLO DE FLUXO COMPLETO:
-#   ./scripts/nova-oferta.sh
-#   # -> Informe título, loja (1-6), categoria (1-8), tags, preços, link e imagem
-#   # -> Edite content/ofertas/<slug>/index.md substituindo os textos-modelo
-#   # -> Altere 'draft: true' para 'draft: false'
-#   ./scripts/build-busca.sh --serve
 # ==============================================================================
 
 set -euo pipefail
@@ -38,7 +31,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Verifica dependências essenciais do sistema
 for cmd in curl python3 file; do
   if ! command -v "$cmd" >/dev/null 2>&1; then
     echo "❌ Dependência ausente: '$cmd'. Instale-a antes de continuar." >&2
@@ -46,26 +38,23 @@ for cmd in curl python3 file; do
   fi
 done
 
-# Garante execução a partir da raiz do projeto Hugo
 if [[ ! -d "config/_default" || ! -d "content" ]]; then
   echo "❌ Execute este script a partir da raiz do projeto Achadinhos Flash." >&2
   exit 1
 fi
 
 # ------------------------------------------------------------------------------
-# MODO AUDITORIA (--check): Bloqueia placeholders, taxonomias fora do padrão
-# (inclusive em rascunhos/exemplos), preços inválidos, links genéricos e
-# imagens ausentes antes do build.
+# MODO AUDITORIA (--check)
 # ------------------------------------------------------------------------------
 run_audit() {
   python3 - "$BASE_DIR" <<'PYEOF'
-import glob
 import os
 import re
 import sys
+from pathlib import Path
 
-base_dir = sys.argv[1]
-files = sorted(glob.glob(os.path.join(base_dir, "*", "index.md")))
+base_dir = Path(sys.argv[1])
+files = sorted(base_dir.glob("*/index.md"))
 
 if not files:
     print("⚠️  Nenhuma oferta encontrada em content/ofertas/.")
@@ -80,7 +69,7 @@ official_categories = {
     "Moda e Vestuário",
     "Esporte e Saúde",
     "Papelaria e Livros",
-    "Mercado e Alimentos"
+    "Mercado e Alimentos",
 }
 
 official_stores = {
@@ -101,19 +90,31 @@ placeholder_phrases = [
     "Observação honesta de curadoria",
 ]
 
+FRONTMATTER_RE = re.compile(r"\A---\s*\r?\n(.*?)\r?\n---(?:\r?\n|$)(.*)\Z", re.DOTALL)
+BRL_PRICE_RE = re.compile(r"^R\$\s*[1-9]\d{0,2}(?:\.\d{3})*,\d{2}$")
+ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$")
+AMAZON_ID_RE = re.compile(r"^[A-Z0-9]{9,10}$", re.IGNORECASE)
+GENERIC_ID_RE = re.compile(r"^[A-Za-z0-9._:-]+$")
+URL_RE = re.compile(r"^https?://[^/\s]+/.+")
+
 
 def clean_scalar(raw: str) -> str:
-    val = re.sub(r"\s+#.*$", "", raw.strip()).strip()
-    if len(val) >= 2 and (
-        (val.startswith('"') and val.endswith('"'))
-        or (val.startswith("'") and val.endswith("'"))
-    ):
-        val = val[1:-1]
+    val = raw.strip()
+    if len(val) >= 2 and val[0] in ('"', "'"):
+        quote = val[0]
+        end_idx = val.find(quote, 1)
+        while end_idx != -1 and val[end_idx - 1] == "\\":
+            end_idx = val.find(quote, end_idx + 1)
+        if end_idx != -1:
+            inner = val[1:end_idx]
+            inner = inner.replace('\\"', '"').replace("\\\\", "\\")
+            return re.sub(r"\s+", " ", inner).strip()
+    val = re.sub(r"\s+#.*$", "", val).strip()
     return re.sub(r"\s+", " ", val).strip()
 
 
 def split_front_matter(content: str) -> tuple[str | None, str]:
-    m = re.match(r"^---\s*\r?\n(.*?)\r?\n---(?:\r?\n|$)(.*)$", content, re.DOTALL)
+    m = FRONTMATTER_RE.match(content)
     if not m:
         return None, content
     return m.group(1), m.group(2)
@@ -130,7 +131,7 @@ def get_list(fm: str, key: str) -> list[str]:
         fm,
     )
     if block:
-        out = []
+        out: list[str] = []
         for line in block.group(1).splitlines():
             item_m = re.match(r"^[ \t]+-[ \t]+(.*)$", line)
             if item_m:
@@ -139,35 +140,35 @@ def get_list(fm: str, key: str) -> list[str]:
                     out.append(cleaned)
         return out
 
-    inline = re.search(rf"(?mi)^{re.escape(key)}:\s*\[([^\]]*)\]\s*$", fm)
+    inline = re.search(rf"(?mi)^{re.escape(key)}:\s*\[([^\]]*)\]\s*(?:#.*)?$", fm)
     if inline:
-        return [
-            cleaned
-            for part in inline.group(1).split(",")
-            if (cleaned := clean_scalar(part))
-        ]
+        items: list[str] = []
+        for part in inline.group(1).split(","):
+            cleaned = clean_scalar(part)
+            if cleaned:
+                items.append(cleaned)
+        return items
 
     scalar_val = get_scalar(fm, key)
     return [scalar_val] if scalar_val else []
 
 
-def price_is_zero_or_invalid(preco_str: str) -> bool:
+def brl_to_cents(preco_str: str) -> int:
+    if not BRL_PRICE_RE.match(preco_str):
+        return 0
     digits = re.sub(r"[^0-9]", "", preco_str)
-    if not digits:
-        return True
-    return int(digits) <= 0
+    return int(digits) if digits else 0
 
 
 errors: list[str] = []
 published_count = 0
 
 for filepath in files:
-    bundle_dir = os.path.dirname(filepath)
+    bundle_dir = filepath.parent
     rel_path = os.path.relpath(filepath)
 
     try:
-        with open(filepath, "r", encoding="utf-8") as f:
-            content = f.read()
+        content = filepath.read_text(encoding="utf-8")
     except OSError as exc:
         errors.append(f"[{rel_path}] Erro ao ler arquivo: {exc}")
         continue
@@ -177,17 +178,13 @@ for filepath in files:
         errors.append(f"[{rel_path}] Front matter YAML inválido ou ausente.")
         continue
 
-    # Blindagem global de taxonomias: bloqueia categorias/lojas fora do padrão
-    # mesmo em rascunhos ou postagens de exemplo.
     categories = get_list(fm, "categories")
     if not categories:
         errors.append(f"[{rel_path}] Campo 'categories' ausente ou vazio.")
     else:
         for cat in categories:
             if cat not in official_categories:
-                errors.append(
-                    f"[{rel_path}] Categoria fora da taxonomia oficial: '{cat}'."
-                )
+                errors.append(f"[{rel_path}] Categoria fora da taxonomia oficial: '{cat}'.")
 
     stores = get_list(fm, "stores")
     if not stores:
@@ -196,6 +193,28 @@ for filepath in files:
         for st in stores:
             if st not in official_stores:
                 errors.append(f"[{rel_path}] Loja fora da taxonomia oficial: '{st}'.")
+
+    produto_id = get_scalar(fm, "produto_id")
+    if produto_id:
+        if not GENERIC_ID_RE.match(produto_id):
+            errors.append(
+                f"[{rel_path}] 'produto_id' contém caracteres inválidos ('{produto_id}')."
+            )
+        elif "Amazon" in stores and not AMAZON_ID_RE.match(produto_id):
+            errors.append(
+                f"[{rel_path}] 'produto_id' inválido para Amazon "
+                f"(esperado código/ASIN de 9 ou 10 caracteres, recebido '{produto_id}')."
+            )
+
+    sync_val = get_scalar(fm, "sync_preco").lower()
+    if sync_val and sync_val not in ("true", "false"):
+        errors.append(
+            f"[{rel_path}] Campo 'sync_preco' deve ser true ou false (recebido '{sync_val}')."
+        )
+    if sync_val == "true" and not produto_id:
+        errors.append(
+            f"[{rel_path}] 'sync_preco: true' exige 'produto_id' preenchido."
+        )
 
     draft_val = get_scalar(fm, "draft").lower()
     if draft_val not in ("true", "false"):
@@ -207,44 +226,51 @@ for filepath in files:
 
     published_count += 1
 
-    # 1. Campos escalares obrigatórios em oferta publicada
     for field in ("title", "description", "preco_por", "preco_verificado_em", "link_afiliado"):
         if not get_scalar(fm, field):
             errors.append(f"[{rel_path}] Campo obrigatório vazio: '{field}'.")
 
-    # 2. Valida presença de pelo menos 1 tag
     if not get_list(fm, "tags"):
         errors.append(f"[{rel_path}] Nenhuma tag definida em 'tags'.")
 
-    # 3. Valida preço zerado ou inválido
     preco_por = get_scalar(fm, "preco_por")
-    if preco_por and price_is_zero_or_invalid(preco_por):
-        errors.append(f"[{rel_path}] 'preco_por' inválido ou zerado em oferta publicada ({preco_por}).")
+    cents_por = brl_to_cents(preco_por)
+    if preco_por and cents_por <= 0:
+        errors.append(
+            f"[{rel_path}] 'preco_por' fora do formato BRL (ex: R$ 199,90) ou zerado ({preco_por})."
+        )
 
-    # 4. Valida formato ISO 8601 de preco_verificado_em
+    preco_de = get_scalar(fm, "preco_de")
+    if preco_de:
+        cents_de = brl_to_cents(preco_de)
+        if cents_de <= 0:
+            errors.append(
+                f"[{rel_path}] 'preco_de' fora do formato BRL (ex: R$ 299,90) ou zerado ({preco_de})."
+            )
+        elif cents_por > 0 and cents_de <= cents_por:
+            errors.append(
+                f"[{rel_path}] Inconsistência de preços: 'preco_de' ({preco_de}) "
+                f"deve ser maior que 'preco_por' ({preco_por})."
+            )
+
     verif_val = get_scalar(fm, "preco_verificado_em")
-    if verif_val and not re.match(
-        r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$", verif_val
-    ):
+    if verif_val and not ISO_DATE_RE.match(verif_val):
         errors.append(
             f"[{rel_path}] 'preco_verificado_em' fora do formato ISO 8601 ({verif_val})."
         )
 
-    # 5. Valida link_afiliado completo
     url = get_scalar(fm, "link_afiliado")
-    if url and (url in ("https://", "http://") or not re.match(r"^https?://[^/]+/.+", url)):
+    if url and (url in ("https://", "http://") or not URL_RE.match(url)):
         errors.append(
             f"[{rel_path}] 'link_afiliado' inválido ou apontando apenas para a home ({url})."
         )
 
-    # 6. Bloqueia texto-modelo residual no corpo
     for phrase in placeholder_phrases:
         if phrase in body:
             errors.append(f"[{rel_path}] Texto-modelo detectado no corpo: '{phrase}...'.")
 
-    # 7. Verifica existência da imagem de capa feature.*
     has_feature = any(
-        os.path.isfile(os.path.join(bundle_dir, f"feature.{ext}"))
+        (bundle_dir / f"feature.{ext}").is_file()
         for ext in ("webp", "jpg", "jpeg", "png")
     )
     if not has_feature:
@@ -253,7 +279,7 @@ for filepath in files:
         )
 
 if errors:
-    print("❌ FALHA NA AUDITORIA ANTI-PLACEHOLDER:", file=sys.stderr)
+    print("❌ FALHA NA AUDITORIA:", file=sys.stderr)
     for err in errors:
         print(f"   - {err}", file=sys.stderr)
     sys.exit(1)
@@ -288,14 +314,6 @@ trim() {
   printf '%s' "$s"
 }
 
-escape_yaml() {
-  python3 -c '
-import sys
-val = sys.argv[1].replace("\r", " ").replace("\n", " ").strip()
-print(val.replace("\\", "\\\\").replace("\"", "\\\""), end="")
-' "$1"
-}
-
 require_non_empty() {
   local label="$1"
   local value="$2"
@@ -308,18 +326,15 @@ require_non_empty() {
 validate_brl_price() {
   local label="$1"
   local price="$2"
-  if [[ ! "$price" =~ ^R\$[[:space:]]*[1-9][0-9.]*,[0-9]{2}$ ]]; then
+  if [[ ! "$price" =~ ^R\$[[:space:]]*[1-9][0-9]{0,2}(\.[0-9]{3})*,[0-9]{2}$ ]]; then
     echo "❌ '$label' inválido ('$price'). Use o formato brasileiro com centavos e valor maior que zero (ex: R$ 199,90)." >&2
     exit 1
   fi
 }
 
-price_to_cents() {
-  python3 -c '
-import sys, re
-digits = re.sub(r"[^0-9]", "", sys.argv[1])
-print(int(digits) if digits else 0)
-' "$1"
+price_to_cents_bash() {
+  local digits="${1//[^0-9]/}"
+  printf '%d' "${digits:-0}"
 }
 
 # ------------------------------------------------------------------------------
@@ -327,13 +342,12 @@ print(int(digits) if digits else 0)
 # ------------------------------------------------------------------------------
 echo "=== ⚡ Nova Oferta — Achadinhos Flash ==="
 
-# 1. Título e Slug
 read -rp "1. Título do produto: " TITULO_RAW
 TITULO=$(trim "$TITULO_RAW")
 require_non_empty "Título" "$TITULO"
 
 SLUG=$(slugify "$TITULO")
-if [[ -z "$SLUG" ]]; then
+if [[ -z "$SLUG" || ! "$SLUG" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
   echo "❌ Não foi possível gerar um slug válido a partir do título." >&2
   exit 1
 fi
@@ -344,7 +358,6 @@ if [[ -e "$DEST_DIR" ]]; then
   exit 1
 fi
 
-# 2. Loja Oficial (Eixo 1)
 echo ""
 echo "Lojas oficiais:"
 echo "  1) Amazon"
@@ -368,7 +381,6 @@ case "$LOJA_KEY" in
     ;;
 esac
 
-# 3. Categoria Oficial (Eixo 2)
 echo ""
 echo "Categorias oficiais:"
 echo "  1) Casa e Cozinha"
@@ -391,18 +403,17 @@ case "$CAT_KEY" in
   6|moda*|vest*)            CATEGORIA="Moda e Vestuário" ;;
   7|esporte*|saude*)        CATEGORIA="Esporte e Saúde" ;;
   8|papelaria*|livro*)      CATEGORIA="Papelaria e Livros" ;;
-  9|mercado*|alimentos*)      CATEGORIA="Mercado e Alimentos" ;;
+  9|mercado*|alimentos*)    CATEGORIA="Mercado e Alimentos" ;;
   *)
-    echo "❌ Categoria inválida: '$CAT_RAW'. Escolha um número de 1 a 8." >&2
+    echo "❌ Categoria inválida: '$CAT_RAW'. Escolha um número de 1 a 9." >&2
     exit 1
     ;;
 esac
 
-# 4. Etiquetas / Tags (Eixo 3 — com trava anti-canibalização)
 echo ""
 echo "Exemplos de tags:"
-echo "  Produto : tenis, smartphone, air-fryer, fone-bluetooth, smartwatch, ssd, monitor, cafeteira, parafusadeira, mochila"
-echo "  Uso     : corrida-e-treino, estilo-casual, dia-a-dia, home-office, setup-gamer, cozinha-pratica, casa-inteligente"
+echo "  Produto  : tenis, smartphone, air-fryer, fone-bluetooth, smartwatch, ssd, monitor, cafeteira, parafusadeira, mochila"
+echo "  Uso      : corrida-e-treino, estilo-casual, dia-a-dia, home-office, setup-gamer, cozinha-pratica, casa-inteligente"
 echo "  Comercial: custo-beneficio, frete-gratis, cupom-ativo, menor-preco-historico, ate-50-reais, ate-100-reais"
 read -rp "4. Tags separadas por vírgula (2 a 4 tags): " TAGS_RAW
 
@@ -430,7 +441,6 @@ if not items:
 print(", ".join(f"\"{x}\"" for x in items))
 ' "$TAGS_RAW")
 
-# 5. Preços e Coerência Monetária
 echo ""
 read -rp "5. Preço De (opcional, ex: R$ 299,90): " PRECO_DE_RAW
 PRECO_DE=$(trim "$PRECO_DE_RAW")
@@ -444,28 +454,44 @@ require_non_empty "Preço Por" "$PRECO_POR"
 validate_brl_price "Preço Por" "$PRECO_POR"
 
 if [[ -n "$PRECO_DE" ]]; then
-  CENTS_DE=$(price_to_cents "$PRECO_DE")
-  CENTS_POR=$(price_to_cents "$PRECO_POR")
+  CENTS_DE=$(price_to_cents_bash "$PRECO_DE")
+  CENTS_POR=$(price_to_cents_bash "$PRECO_POR")
   if (( CENTS_DE <= CENTS_POR )); then
     echo "❌ Inconsistência de preços: 'Preço De' ($PRECO_DE) deve ser maior que 'Preço Por' ($PRECO_POR)." >&2
     exit 1
   fi
 fi
 
-# 6. Cupom e Link de Afiliado
 read -rp "7. Cupom (opcional, Enter para pular): " CUPOM_RAW
 CUPOM=$(trim "$CUPOM_RAW")
 
 read -rp "8. Link de afiliado completo (https://...): " LINK_RAW
 LINK=$(trim "$LINK_RAW")
 require_non_empty "Link de afiliado" "$LINK"
-if [[ ! "$LINK" =~ ^https?://[^/]+/.+ ]]; then
+if [[ ! "$LINK" =~ ^https?://[^/[:space:]]+/.+ ]]; then
   echo "❌ O link de afiliado deve ser uma URL completa com caminho/parâmetros (não apenas a home da loja)." >&2
   exit 1
 fi
 
-# 7. Download/Cópia Segura e Conversão da Imagem
-read -rp "9. URL da imagem ou caminho local: " IMAGEM_RAW
+read -rp "9. ID do produto na loja para API opcional (ex: ASIN Amazon, Enter para pular): " PROD_ID_RAW
+PROD_ID=$(trim "$PROD_ID_RAW")
+SYNC_PRECO="false"
+if [[ -n "$PROD_ID" ]]; then
+  if [[ ! "$PROD_ID" =~ ^[A-Za-z0-9._:-]+$ ]]; then
+    echo "❌ ID do produto inválido ('$PROD_ID'). Não use espaços ou aspas." >&2
+    exit 1
+  fi
+  if [[ "$LOJA" == "Amazon" ]]; then
+    PROD_ID=$(printf '%s' "$PROD_ID" | tr '[:lower:]' '[:upper:]')
+    if [[ ! "$PROD_ID" =~ ^[A-Z0-9]{9,10}$ ]]; then
+      echo "❌ Código/ASIN da Amazon inválido ('$PROD_ID'). Deve conter 9 ou 10 caracteres alfanuméricos." >&2
+      exit 1
+    fi
+  fi
+  SYNC_PRECO="true"
+fi
+
+read -rp "10. URL da imagem ou caminho local: " IMAGEM_RAW
 IMAGEM_SRC=$(trim "$IMAGEM_RAW")
 require_non_empty "Imagem" "$IMAGEM_SRC"
 
@@ -473,11 +499,14 @@ TEMP_DIR=$(mktemp -d)
 RAW_IMG="$TEMP_DIR/raw_image"
 
 echo "==> Processando e validando imagem..."
-if [[ "$IMAGEM_SRC" =~ ^https?:// ]]; then
+if [[ "$IMAGEM_SRC" =~ ^https?://[^/[:space:]]+ ]]; then
   curl -fsSL \
     --proto '=http,https' \
-    --max-filesize "$MAX_IMAGE_BYTES" \
+    --proto-redir '=http,https' \
+    --max-redirs 5 \
+    --connect-timeout 10 \
     --max-time 25 \
+    --max-filesize "$MAX_IMAGE_BYTES" \
     -A "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" \
     "$IMAGEM_SRC" -o "$RAW_IMG"
 else
@@ -517,38 +546,46 @@ if [[ "$EXT" != "webp" ]]; then
   fi
 fi
 
-# 8. Geração Atômica do Leaf Bundle
-SAFE_TITULO=$(escape_yaml "$TITULO")
-SAFE_LOJA=$(escape_yaml "$LOJA")
-SAFE_CATEGORIA=$(escape_yaml "$CATEGORIA")
-SAFE_PRECO_DE=$(escape_yaml "$PRECO_DE")
-SAFE_PRECO_POR=$(escape_yaml "$PRECO_POR")
-SAFE_CUPOM=$(escape_yaml "$CUPOM")
-SAFE_LINK=$(escape_yaml "$LINK")
 ISO_DATE=$(date -Iseconds)
 
-cat << EOF > "$TEMP_DIR/index.md"
----
-title: "$SAFE_TITULO"
-date: $ISO_DATE
-lastmod: $ISO_DATE
+# Serializa o front matter em uma única chamada Python segura contra quebra YAML
+python3 - "$TEMP_DIR/index.md" "$TITULO" "$ISO_DATE" "$LOJA" "$CATEGORIA" \
+  "$TAGS_YAML" "$PRECO_DE" "$PRECO_POR" "$CUPOM" "$LINK" "$PROD_ID" "$SYNC_PRECO" <<'PYEOF'
+import sys
+from pathlib import Path
+
+out_path = Path(sys.argv[1])
+titulo, iso_date, loja, categoria, tags_yaml, preco_de, preco_por, cupom, link, prod_id, sync_preco = sys.argv[2:13]
+
+
+def esc(val: str) -> str:
+    cleaned = val.replace("\r", " ").replace("\n", " ").strip()
+    return cleaned.replace("\\", "\\\\").replace('"', '\\"')
+
+
+content = f"""---
+title: "{esc(titulo)}"
+date: {iso_date}
+lastmod: {iso_date}
 draft: true
-description: "Oferta verificada na $SAFE_LOJA: $SAFE_TITULO por $SAFE_PRECO_POR. Confira condições de pagamento e link oficial."
-categories: ["$SAFE_CATEGORIA"]
-stores: ["$SAFE_LOJA"]
-tags: [$TAGS_YAML]
-preco_de: "$SAFE_PRECO_DE"
-preco_por: "$SAFE_PRECO_POR"
-cupom: "$SAFE_CUPOM"
-preco_verificado_em: "$ISO_DATE"
-link_afiliado: "$SAFE_LINK"
+description: "Oferta verificada na {esc(loja)}: {esc(titulo)}. Confira condições de pagamento, avaliação rápida e link oficial."
+categories: ["{esc(categoria)}"]
+stores: ["{esc(loja)}"]
+tags: [{tags_yaml}]
+preco_de: "{esc(preco_de)}"
+preco_por: "{esc(preco_por)}"
+cupom: "{esc(cupom)}"
+preco_verificado_em: "{iso_date}"
+link_afiliado: "{esc(link)}"
+produto_id: "{esc(prod_id)}"
+sync_preco: {sync_preco}
 ---
 
-{{< lead >}}
+{{{{< lead >}}}}
 Resumo editorial em 1 ou 2 frases diretas: destaque o principal benefício deste produto e por que o valor atual representa uma boa oportunidade frente à média de mercado.
-{{< /lead >}}
+{{{{< /lead >}}}}
 
-{{< ficha-oferta >}}
+{{{{< ficha-oferta >}}}}
 
 ### Por que vale o garimpo?
 
@@ -562,8 +599,11 @@ Resumo editorial em 1 ou 2 frases diretas: destaque o principal benefício deste
 2. Caso exista um cupom exibido na ficha acima, copie o código e aplique-o no carrinho antes de concluir o pedido.
 3. Finalize a compra diretamente no ambiente seguro do varejista.
 
-> *Aviso de transparência: Os preços e a disponibilidade dos produtos são checados manualmente na data e hora indicadas na ficha e podem sofrer alterações sem aviso prévio pela loja parceira.*
-EOF
+> *Aviso de transparência: Os preços e a disponibilidade dos produtos são checados na data e hora indicadas na ficha e podem sofrer alterações sem aviso prévio pela loja parceira.*
+"""
+
+out_path.write_text(content, encoding="utf-8")
+PYEOF
 
 chmod 0755 "$TEMP_DIR"
 chmod 0644 "$TEMP_DIR"/*
@@ -575,5 +615,8 @@ TEMP_DIR=""
 echo ""
 echo "✅ Rascunho criado com sucesso em: $DEST_DIR/"
 echo "   Categoria: $CATEGORIA | Loja: $LOJA | Tags: [$TAGS_YAML]"
-echo "👉 Próximo passo: edite '$DEST_DIR/index.md', mude 'draft: false' e rode './scripts/build-busca.sh --serve'."
+if [[ -n "$PROD_ID" ]]; then
+  echo "   ID API: $PROD_ID (sync_preco: true)"
+fi
+echo "👉 Próximo passo: edite '$DEST_DIR/index.md', mude 'draft: false' e rode './scripts/validar-build.sh --strict --clean'."
 ls -lh "$DEST_DIR"

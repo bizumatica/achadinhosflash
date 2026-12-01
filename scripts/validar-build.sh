@@ -1,4 +1,13 @@
 #!/usr/bin/env bash
+# ==============================================================================
+# SCRIPT: scripts/validar-build.sh
+# DESCRIÇÃO: Pipeline determinístico de validação do Achadinhos Flash:
+#            1) Sincronização opcional de preços (--sync-prices)
+#            2) Auditoria estrita de front matter e taxonomias (nova-oferta.sh --check)
+#            3) Build Hugo (--strict respeitado sem fallback silencioso)
+#            4) Auditoria de JSON-LD (Product/Offer) e coerência de preços
+# ==============================================================================
+
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -7,16 +16,18 @@ readonly ROOT_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 readonly PUBLIC_DIR="$ROOT_DIR/public"
 readonly OFERTAS_DIR="$PUBLIC_DIR/ofertas"
 readonly CONTENT_OFERTAS_DIR="$ROOT_DIR/content/ofertas"
+readonly AUDIT_SCRIPT="$ROOT_DIR/scripts/nova-oferta.sh"
+readonly SYNC_SCRIPT="$ROOT_DIR/scripts/sync-precos.py"
 
 require_cmd() {
   command -v "$1" >/dev/null 2>&1 || {
-    echo "Erro: comando obrigatório não encontrado: $1" >&2
+    echo "❌ Erro: comando obrigatório não encontrado: $1" >&2
     exit 1
   }
 }
 
 usage() {
-  echo "Uso: $0 [--strict] [--clean]" >&2
+  echo "Uso: $0 [--strict] [--clean] [--sync-prices]" >&2
   exit 2
 }
 
@@ -33,6 +44,7 @@ build_site() {
 
 validate_json_ld() {
   python3 - "$PUBLIC_DIR" "$OFERTAS_DIR" "$CONTENT_OFERTAS_DIR" <<'PYEOF'
+import datetime as dt
 import json
 import re
 import sys
@@ -42,29 +54,111 @@ public_dir = Path(sys.argv[1])
 ofertas_dir = Path(sys.argv[2])
 content_ofertas_dir = Path(sys.argv[3])
 
-script_re = re.compile(
+FRONTMATTER_RE = re.compile(r"\A---\s*\r?\n(.*?)\r?\n---(?:\r?\n|$)", re.S)
+BRL_PRICE_RE = re.compile(r"^R\$\s*([1-9]\d{0,2}(?:\.\d{3})*),(\d{2})$")
+JSON_PRICE_RE = re.compile(r"^(\d+)(?:\.(\d{1,2}))?$")
+SCRIPT_LD_RE = re.compile(
     r'<script\b[^>]*type=["\']?application/ld\+json["\']?[^>]*>(.*?)</script>',
     re.S | re.I,
 )
-price_re = re.compile(r"^\d+(\.\d{1,2})?$")
 
 
 def fail(msg: str) -> None:
-    print(f"Erro: {msg}", file=sys.stderr)
+    print(f"❌ Erro: {msg}", file=sys.stderr)
     sys.exit(1)
 
 
-def get_active_offer_slugs() -> set[str]:
+def clean_scalar(raw: str) -> str:
+    val = raw.strip()
+    if len(val) >= 2 and val[0] in ('"', "'"):
+        quote = val[0]
+        end_idx = val.find(quote, 1)
+        while end_idx != -1 and val[end_idx - 1] == "\\":
+            end_idx = val.find(quote, end_idx + 1)
+        if end_idx != -1:
+            inner = val[1:end_idx]
+            return inner.replace('\\"', '"').replace("\\\\", "\\").strip()
+    val = re.sub(r"\s+#.*$", "", val).strip()
+    return val
+
+
+def get_fm_scalar(fm: str, key: str) -> str:
+    m = re.search(rf"(?mi)^{re.escape(key)}:\s*(.+)$", fm)
+    return clean_scalar(m.group(1)) if m else ""
+
+
+def brl_to_cents(raw: str) -> int:
+    m = BRL_PRICE_RE.match(raw.strip())
+    if not m:
+        return 0
+    reais = int(m.group(1).replace(".", ""))
+    centavos = int(m.group(2))
+    return reais * 100 + centavos
+
+
+def decimal_to_cents(raw: str) -> int:
+    m = JSON_PRICE_RE.match(raw.strip())
+    if not m:
+        return 0
+    reais = int(m.group(1))
+    centavos = int((m.group(2) or "0").ljust(2, "0"))
+    return reais * 100 + centavos
+
+
+def get_active_offers_meta() -> dict[str, dict]:
     if not content_ofertas_dir.is_dir():
-        return set()
-    slugs = set()
-    for bundle in content_ofertas_dir.iterdir():
+        return {}
+
+    offers: dict[str, dict] = {}
+    now = dt.datetime.now(dt.timezone.utc)
+
+    for bundle in sorted(content_ofertas_dir.iterdir()):
         index_md = bundle / "index.md"
-        if bundle.is_dir() and index_md.is_file():
-            md_text = index_md.read_text(encoding="utf-8", errors="ignore")
-            if not re.search(r"^\s*draft\s*:\s*true\s*$", md_text, re.M | re.I):
-                slugs.add(bundle.name)
-    return slugs
+        if not (bundle.is_dir() and index_md.is_file()):
+            continue
+
+        try:
+            md_text = index_md.read_text(encoding="utf-8")
+        except UnicodeDecodeError as exc:
+            fail(f"Codificação UTF-8 inválida em {index_md}: {exc}")
+
+        m_fm = FRONTMATTER_RE.match(md_text)
+        if not m_fm:
+            fail(f"Front matter ausente ou malformado em {index_md}")
+
+        fm = m_fm.group(1)
+        draft_val = get_fm_scalar(fm, "draft").lower()
+        if draft_val == "true":
+            continue
+        if draft_val != "false":
+            fail(f"Valor de 'draft' inválido em {index_md}: {draft_val!r}")
+
+        preco_raw = get_fm_scalar(fm, "preco_por")
+        cents = brl_to_cents(preco_raw)
+        if cents <= 0:
+            fail(f"'preco_por' inválido ou zerado em {index_md}: {preco_raw!r}")
+
+        verif_raw = get_fm_scalar(fm, "preco_verificado_em")
+        if verif_raw:
+            try:
+                verif_dt = dt.datetime.fromisoformat(verif_raw)
+                if verif_dt.tzinfo is None:
+                    verif_dt = verif_dt.replace(tzinfo=dt.timezone.utc)
+                age_days = (now - verif_dt).days
+                if age_days > 7:
+                    print(
+                        f"⚠️  Aviso [{bundle.name}]: preco_verificado_em tem {age_days} dia(s) ({verif_raw}).",
+                        file=sys.stderr,
+                    )
+            except ValueError:
+                fail(f"'preco_verificado_em' inválido em {index_md}: {verif_raw!r}")
+
+        offers[bundle.name] = {
+            "preco_raw": preco_raw,
+            "cents": cents,
+        }
+
+    return offers
 
 
 def get_target_htmls(active_slugs: set[str]) -> tuple[list[Path], bool]:
@@ -73,12 +167,23 @@ def get_target_htmls(active_slugs: set[str]) -> tuple[list[Path], bool]:
             fail("existem ofertas publicadas em content/ofertas/, mas public/ofertas/ não existe.")
         return [public_dir / "index.html"], False
 
-    files = [
-        p for p in sorted(ofertas_dir.glob("*/index.html"))
-        if p.parent.name != "page" and (not active_slugs or p.parent.name in active_slugs)
+    generated_dirs = [
+        p.parent for p in sorted(ofertas_dir.glob("*/index.html"))
+        if p.parent.name != "page"
     ]
+
+    for d in generated_dirs:
+        if d.name not in active_slugs:
+            print(
+                f"⚠️  Aviso: diretório órfão detectado em public/ofertas/{d.name}/ "
+                f"(rode com --clean para limpar artefatos antigos).",
+                file=sys.stderr,
+            )
+
+    files = [d / "index.html" for d in generated_dirs if d.name in active_slugs]
     if active_slugs and not files:
         fail("existem ofertas publicadas em content/ofertas/, mas nenhum HTML foi gerado em public/ofertas/.")
+
     return (files, True) if files else ([public_dir / "index.html"], False)
 
 
@@ -101,7 +206,11 @@ def normalize_types(raw_type: object) -> list[str]:
     return []
 
 
-def validate_product(item: dict, target_label: str) -> None:
+def validate_product(item: dict, target_label: str, expected_meta: dict | None) -> None:
+    name = str(item.get("name", "")).strip()
+    if not name:
+        fail(f"Product sem 'name' em {target_label}")
+
     offer = item.get("offers", {})
     if isinstance(offer, list):
         offer = offer[0] if offer and isinstance(offer[0], dict) else {}
@@ -110,20 +219,37 @@ def validate_product(item: dict, target_label: str) -> None:
 
     price = str(offer.get("price", "")).strip()
     currency = str(offer.get("priceCurrency", "")).strip()
-    if not price_re.match(price) or float(price) <= 0 or currency != "BRL":
+    html_cents = decimal_to_cents(price)
+
+    if html_cents <= 0 or currency != "BRL":
         fail(f"Offer inválida em {target_label} (price={price!r}, currency={currency!r})")
 
+    offer_url = str(offer.get("url", "")).strip()
+    if offer_url and not re.match(r"^https?://[^/\s]+", offer_url):
+        fail(f"Offer com 'url' inválida em {target_label}: {offer_url!r}")
 
-def validate_page(target_path: Path, require_product: bool) -> None:
+    if expected_meta is not None:
+        if html_cents != expected_meta["cents"]:
+            fail(
+                f"Divergência de preço em {target_label}: front matter={expected_meta['preco_raw']!r} "
+                f"({expected_meta['cents']}c) vs JSON-LD={price!r} ({html_cents}c)"
+            )
+
+
+def validate_page(target_path: Path, require_product: bool, expected_meta: dict | None) -> None:
     if not target_path.is_file():
         fail(f"HTML alvo não encontrado em {target_path}")
 
     label = str(target_path.relative_to(public_dir.parent))
-    raw_blocks = script_re.findall(target_path.read_text(encoding="utf-8"))
+    try:
+        html_text = target_path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        fail(f"Codificação UTF-8 inválida em {label}: {exc}")
 
+    raw_blocks = SCRIPT_LD_RE.findall(html_text)
     if not raw_blocks:
         if not require_product:
-            print(f"OK: {label} validado (nenhuma oferta publicada no momento).")
+            print(f"✅ OK: {label} validado (nenhuma oferta publicada no momento).")
             return
         fail(f"nenhum bloco JSON-LD encontrado em {label}.")
 
@@ -139,18 +265,20 @@ def validate_page(target_path: Path, require_product: bool) -> None:
             found_types.extend(item_types)
             print(f"[{label} | Bloco {idx}] @type={','.join(item_types) or None}")
             if "Product" in item_types:
-                validate_product(item, label)
+                validate_product(item, label, expected_meta)
 
     if require_product and "Product" not in found_types:
         fail(f"Schema 'Product' obrigatório ausente em {label}.")
 
-    print(f"OK: JSON-LD validado em {label}.")
+    print(f"✅ OK: JSON-LD validado em {label}.")
 
 
 def main_py() -> None:
-    targets, require_product = get_target_htmls(get_active_offer_slugs())
+    offers_meta = get_active_offers_meta()
+    targets, require_product = get_target_htmls(set(offers_meta.keys()))
     for target in targets:
-        validate_page(target, require_product)
+        slug = target.parent.name
+        validate_page(target, require_product, offers_meta.get(slug))
 
 
 main_py()
@@ -158,34 +286,51 @@ PYEOF
 }
 
 main() {
+  require_cmd bash
   require_cmd hugo
   require_cmd python3
 
   local strict_mode=0
   local clean_mode=0
+  local sync_prices=0
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --strict) strict_mode=1 ;;
       --clean) clean_mode=1 ;;
+      --sync-prices) sync_prices=1 ;;
       *) usage ;;
     esac
     shift
   done
 
+  if [[ ! -d "$ROOT_DIR/config/_default" || ! -d "$ROOT_DIR/content" ]]; then
+    echo "❌ Erro: raiz do projeto Hugo inválida em '$ROOT_DIR'." >&2
+    exit 1
+  fi
+
   cd "$ROOT_DIR"
 
-  if [[ -x "$ROOT_DIR/scripts/nova-oferta.sh" ]]; then
-    "$ROOT_DIR/scripts/nova-oferta.sh" --check
+  if [[ "$sync_prices" == "1" ]]; then
+    if [[ -f "$SYNC_SCRIPT" ]]; then
+      python3 "$SYNC_SCRIPT"
+    else
+      echo "❌ Erro: --sync-prices solicitado, mas '$SYNC_SCRIPT' não foi encontrado." >&2
+      exit 1
+    fi
   fi
+
+  if [[ ! -f "$AUDIT_SCRIPT" ]]; then
+    echo "❌ Erro: script de auditoria obrigatório não encontrado em '$AUDIT_SCRIPT'." >&2
+    exit 1
+  fi
+  bash "$AUDIT_SCRIPT" --check
 
   if ! build_site "$strict_mode" "$clean_mode"; then
     if [[ "$strict_mode" == "1" ]]; then
-      echo "Aviso: build estrito falhou; tentando build padrão..." >&2
-      build_site 0 "$clean_mode"
-    else
-      exit 1
+      echo "❌ Erro: build estrito (--panicOnWarning) falhou. Corrija os avisos do Hugo antes de prosseguir." >&2
     fi
+    exit 1
   fi
 
   validate_json_ld

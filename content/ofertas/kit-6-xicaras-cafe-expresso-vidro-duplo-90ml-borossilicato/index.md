@@ -12,6 +12,8 @@ preco_por: "R$ 37,90"
 cupom: ""
 preco_verificado_em: "2026-11-27T17:35:56-03:00"
 link_afiliado: "https://link.amazon/B0hkiEwAZ"
+produto_id: "B0HKIEWAZ"
+sync_preco: true
 ---
 
 {{< lead >}}

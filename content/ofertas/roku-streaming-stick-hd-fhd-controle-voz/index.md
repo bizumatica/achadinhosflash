@@ -12,6 +12,8 @@ preco_por: "R$ 299,90"
 cupom: ""
 preco_verificado_em: "2026-12-01T11:12:53-03:00"
 link_afiliado: "https://meli.la/2dqRziT"
+produto_id: ""
+sync_preco: false
 ---
 
 {{< lead >}}

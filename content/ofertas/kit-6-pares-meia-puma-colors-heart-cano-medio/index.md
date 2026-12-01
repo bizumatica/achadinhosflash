@@ -12,6 +12,8 @@ preco_por: "R$54,14"
 cupom: ""
 preco_verificado_em: "2026-11-26T16:58:55-03:00"
 link_afiliado: "https://meli.la/2fTiZ2v"
+produto_id: ""
+sync_preco: false
 ---
 
 {{< lead >}}

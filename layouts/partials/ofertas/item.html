@@ -1,0 +1,94 @@
+{{- $page := .page -}}
+{{- $variant := .variant | default "card" -}}
+{{- $headingLevel := .headingLevel | default "h3" -}}
+{{- $eager := .eager | default false -}}
+
+{{- $data := partial "ofertas/extract.html" $page -}}
+{{- $imgLoading := cond $eager "eager" "lazy" -}}
+{{- $fillSpec := cond (eq $variant "row") "360x270 Center webp q82" "600x400 Center webp q82" -}}
+
+<article class="af-card af-card--{{ $variant }}">
+  {{- with $data.thumb -}}
+    {{- $imgSrc := .RelPermalink -}}
+    {{- with try (.Fill $fillSpec) -}}
+      {{- if not .Err -}}
+        {{- $imgSrc = .Value.RelPermalink -}}
+      {{- end -}}
+    {{- end -}}
+    <a href="{{ $data.url }}" class="af-card__media" tabindex="-1" aria-hidden="true">
+      <img
+        src="{{ $imgSrc }}"
+        alt=""
+        loading="{{ $imgLoading }}"
+        decoding="async"
+        class="af-card__img"
+      />
+    </a>
+  {{- end -}}
+
+  <div class="af-card__content">
+    <div class="af-card__body">
+      {{- with $data.loja -}}
+        <span class="af-card__store">{{ . }}</span>
+      {{- end -}}
+
+      {{- if eq $headingLevel "h2" -}}
+        <h2 class="af-card__title">
+          <a href="{{ $data.url }}" class="af-card__title-link">{{ $data.title }}</a>
+        </h2>
+      {{- else -}}
+        <h3 class="af-card__title">
+          <a href="{{ $data.url }}" class="af-card__title-link">{{ $data.title }}</a>
+        </h3>
+      {{- end -}}
+
+      {{- if ne $data.precoPor "" -}}
+        <div class="af-card__pricing">
+          {{- if and (ne $data.precoDe "") (ne $data.precoDe $data.precoPor) -}}
+            <span class="af-card__price-old">
+              <span class="af-sr-only">Preço anterior: </span>
+              <del>{{ $data.precoDe }}</del>
+            </span>
+          {{- end -}}
+          <p class="af-card__price-now">
+            <span class="af-sr-only">Preço atual: </span>
+            {{ $data.precoPor }}
+          </p>
+        </div>
+      {{- end -}}
+    </div>
+
+    <div class="af-card__footer">
+      <time datetime="{{ $data.date.Format "2006-01-02" }}" class="af-card__date">
+        {{ $data.date.Format "02/01/2006" }}
+      </time>
+
+      <div class="af-card__actions">
+        <a
+          href="{{ $data.url }}"
+          class="af-card__link"
+          aria-label="Ver detalhes de {{ $data.title }}"
+        >
+          Detalhes
+        </a>
+
+        {{- with $data.linkAfiliado -}}
+          {{- $ctaAria := printf "Ir à loja para %s (abre em nova aba)" $data.title -}}
+          {{- if ne $data.loja "" -}}
+            {{- $ctaAria = printf "Ir à loja %s para %s (abre em nova aba)" $data.loja $data.title -}}
+          {{- end -}}
+          <a
+            href="{{ . | safeURL }}"
+            target="_blank"
+            rel="nofollow sponsored noopener noreferrer"
+            class="af-card__cta"
+            aria-label="{{ $ctaAria }}"
+          >
+            <span>Ir à loja</span>
+            <span aria-hidden="true">↗</span>
+          </a>
+        {{- end -}}
+      </div>
+    </div>
+  </div>
+</article>

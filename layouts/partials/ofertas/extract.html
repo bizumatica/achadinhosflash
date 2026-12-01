@@ -1,0 +1,52 @@
+{{- $loja := "" -}}
+{{- with .Params.stores -}}
+  {{- if reflect.IsSlice . -}}
+    {{- if gt (len .) 0 -}}{{- $loja = index . 0 | printf "%v" | plainify | strings.TrimSpace -}}{{- end -}}
+  {{- else -}}
+    {{- $loja = printf "%v" . | plainify | strings.TrimSpace -}}
+  {{- end -}}
+{{- else -}}
+  {{- with .Params.loja -}}
+    {{- $loja = printf "%v" . | plainify | strings.TrimSpace -}}
+  {{- end -}}
+{{- end -}}
+
+{{- $precoDe := "" -}}
+{{- with .Params.preco_de -}}
+  {{- $val := printf "%v" . | plainify | strings.TrimSpace -}}
+  {{- if and (ne $val "") (ne $val "R$ 0,00") (ne $val "0,00") -}}
+    {{- $precoDe = $val -}}
+  {{- end -}}
+{{- end -}}
+
+{{- $precoPor := "" -}}
+{{- with .Params.preco_por -}}
+  {{- $val := printf "%v" . | plainify | strings.TrimSpace -}}
+  {{- if and (ne $val "") (ne $val "R$ 0,00") (ne $val "0,00") -}}
+    {{- $precoPor = $val -}}
+  {{- end -}}
+{{- end -}}
+
+{{- $linkAfiliado := "" -}}
+{{- with .Params.link_afiliado -}}
+  {{- $val := printf "%v" . | plainify | strings.TrimSpace -}}
+  {{- if and (or (hasPrefix $val "https://") (hasPrefix $val "http://")) (ne $val "https://") (ne $val "http://") -}}
+    {{- $linkAfiliado = $val -}}
+  {{- end -}}
+{{- end -}}
+
+{{- $thumb := .Resources.GetMatch "feature*" -}}
+{{- if not $thumb -}}
+  {{- $thumb = .Resources.GetMatch "{*cover*,*thumbnail*}" -}}
+{{- end -}}
+
+{{- return (dict
+  "title" (.Title | plainify)
+  "url" .RelPermalink
+  "date" .Date
+  "loja" $loja
+  "precoDe" $precoDe
+  "precoPor" $precoPor
+  "linkAfiliado" $linkAfiliado
+  "thumb" $thumb
+) -}}

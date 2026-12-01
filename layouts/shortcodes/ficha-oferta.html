@@ -1,95 +1,111 @@
-{{- $precoDe := .Page.Params.preco_de -}}
-{{- $precoPor := .Page.Params.preco_por -}}
-{{- $cupom := .Page.Params.cupom -}}
-{{- $link := .Page.Params.link_afiliado -}}
-{{- $loja := "" -}}
-{{- with .Page.Params.stores -}}
-  {{- $loja = index . 0 -}}
-{{- end -}}
+{{- $page := .Page -}}
+{{- $data := partial "ofertas/extract.html" $page -}}
 
-{{- /* Resolução segura do timestamp de verificação com fallback para Lastmod/Date */ -}}
-{{- $verificadoRaw := .Page.Params.preco_verificado_em -}}
-{{- $verificadoTime := .Page.Lastmod -}}
-{{- if $verificadoRaw -}}
-  {{- with try (time.AsTime $verificadoRaw) -}}
-    {{- if not .Err -}}
-      {{- $verificadoTime = .Value -}}
+{{- $verificadoTime := $data.lastmod -}}
+{{- with $page.Params.preco_verificado_em -}}
+  {{- $raw := printf "%v" . | strings.TrimSpace -}}
+  {{- if ne $raw "" -}}
+    {{- with try (time.AsTime $raw) -}}
+      {{- if not .Err -}}
+        {{- $verificadoTime = .Value -}}
+      {{- end -}}
     {{- end -}}
   {{- end -}}
 {{- end -}}
 {{- $verificadoFormatado := $verificadoTime.Format "02/01/2006 às 15h04" -}}
 {{- $verificadoISO := $verificadoTime.Format "2006-01-02T15:04:05-07:00" -}}
 
-{{- /* Thumbnail otimizada para exibição nos resultados do Pagefind */ -}}
-{{- $featureImg := .Page.Resources.GetMatch "feature*" -}}
+<section aria-label="Ficha da oferta" class="af-ficha">
+  {{- with $data.thumb -}}
+    {{- with try (.Fill "320x320 Center webp q80") -}}
+      {{- if not .Err -}}
+        <img
+          src="{{ .Value.RelPermalink }}"
+          alt="{{ $data.title }}"
+          data-pagefind-meta="image[src], image_alt[alt]"
+          hidden
+          aria-hidden="true"
+        >
+      {{- end -}}
+    {{- end -}}
+  {{- end -}}
 
-<div class="my-6 p-5 rounded-2xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800/60 shadow-sm">
-  {{- if $featureImg }}
-    {{- $pfThumb := $featureImg.Fill "320x320 Center webp q80" -}}
-    <img
-      src="{{ $pfThumb.RelPermalink }}"
-      alt="{{ $.Page.Title }}"
-      data-pagefind-meta="image[src], image_alt[alt]"
-      hidden
-      aria-hidden="true"
-    >
-  {{- end }}
+  {{- range $page.Params.categories -}}
+    <span data-pagefind-filter="Categoria:{{ . | plainify }}" hidden aria-hidden="true">{{ . | plainify }}</span>
+  {{- end -}}
 
-  {{- range .Page.Params.categories }}
-    <span data-pagefind-filter="Categoria:{{ . }}" hidden aria-hidden="true">{{ . }}</span>
-  {{- end }}
-
-  <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-    <div class="flex flex-wrap items-center gap-2">
-      <span class="badge-discount mb-0">⚡ Preço Verificado</span>
-      <time datetime="{{ $verificadoISO }}" class="text-xs text-neutral-600 dark:text-neutral-300">
+  <div class="af-ficha__header">
+    <div class="af-ficha__meta">
+      <span class="af-ficha__badge">⚡ Preço Verificado</span>
+      <time datetime="{{ $verificadoISO }}" class="af-ficha__time">
         em <strong>{{ $verificadoFormatado }}</strong> (horário de Brasília)
       </time>
     </div>
-    {{- with $loja }}
-      <span
-        data-pagefind-filter="Loja:{{ . }}"
-        class="text-xs font-semibold uppercase tracking-wider px-2.5 py-1 rounded-md bg-neutral-200 dark:bg-neutral-700 text-neutral-700 dark:text-neutral-200"
-      >
+
+    {{- with $data.loja -}}
+      <span data-pagefind-filter="Loja:{{ . }}" class="af-ficha__store">
         Loja: {{ . }}
       </span>
-    {{- end }}
+    {{- end -}}
   </div>
 
-  <div class="my-3">
-    {{- if and $precoDe (ne $precoDe "") (ne $precoDe "R$ 0,00") }}
-      <p class="text-sm text-neutral-500 dark:text-neutral-400 m-0">
-        De: <del>{{ $precoDe }}</del>
+  <div class="af-ficha__pricing">
+    {{- if and (ne $data.precoDe "") (ne $data.precoDe $data.precoPor) -}}
+      <p class="af-ficha__price-old">
+        <span class="af-sr-only">Preço anterior: </span>
+        De: <del>{{ $data.precoDe }}</del>
       </p>
-    {{- end }}
+    {{- end -}}
 
-    {{- with $precoPor }}
-      <p
-        data-pagefind-meta="preco:{{ . }}"
-        class="text-2xl sm:text-3xl font-extrabold text-primary-600 dark:text-primary-400 m-0"
-      >
-        Por: {{ . }}
+    {{- if ne $data.precoPor "" -}}
+      <p data-pagefind-meta="preco:{{ $data.precoPor }}" class="af-ficha__price-now">
+        <span class="af-sr-only">Preço atual: </span>
+        Por: {{ $data.precoPor }}
       </p>
-    {{- end }}
+    {{- else -}}
+      <p class="af-ficha__notice">
+        Confira o preço atualizado diretamente na loja parceira.
+      </p>
+    {{- end -}}
   </div>
 
-  {{- if and $cupom (ne $cupom "") }}
-    <div class="my-4 p-3 rounded-xl border-2 border-dashed border-primary-500 bg-primary-50/50 dark:bg-primary-950/30 flex items-center justify-between">
-      <span class="text-sm font-medium">🎟️ Use o cupom:</span>
-      <code class="text-base font-black tracking-widest text-primary-700 dark:text-primary-300 select-all px-2 py-0.5 bg-white dark:bg-neutral-900 rounded">
-        {{ $cupom }}
-      </code>
+  {{- with $data.cupom -}}
+    <div class="af-ficha__coupon">
+      <span class="af-ficha__coupon-label">🎟️ Use o cupom:</span>
+      <code class="af-ficha__coupon-code">{{ . }}</code>
     </div>
-  {{- end }}
+  {{- end -}}
 
-  {{- with $link }}
-    <a href="{{ . }}" target="_blank" rel="nofollow sponsored noopener noreferrer" class="btn-affiliate mt-4 mb-0">
-      🛒 Conferir Oferta{{ with $loja }} ({{ . }}){{ end }}
-    </a>
-  {{- end }}
+  {{- with $data.linkAfiliado -}}
+    {{- $ctaLabel := printf "Conferir Oferta" -}}
+    {{- if ne $data.loja "" -}}
+      {{- $ctaLabel = printf "Conferir Oferta (%s)" $data.loja -}}
+    {{- end -}}
+    {{- $ctaAria := printf "%s para %s (abre em nova aba)" $ctaLabel $data.title -}}
+    <div class="af-ficha__cta-wrap">
+      <a
+        href="{{ . | safeURL }}"
+        target="_blank"
+        rel="nofollow sponsored noopener noreferrer"
+        class="af-ficha__cta"
+        aria-label="{{ $ctaAria }}"
+      >
+        <span aria-hidden="true">🛒</span>
+        <span>{{ $ctaLabel }}</span>
+        <span aria-hidden="true">↗</span>
+      </a>
+    </div>
+  {{- else -}}
+    <p class="af-ficha__notice">
+      Link oficial da oferta em atualização.
+    </p>
+  {{- end -}}
 
-  <div data-pagefind-ignore="all" class="text-xs text-neutral-500 dark:text-neutral-400 mt-3 mb-0 space-y-1">
-    <p class="m-0">• Preço e estoque sujeitos a alteração sem aviso prévio pela loja parceira.</p>
-    <p class="m-0">• <strong>Link de afiliado:</strong> podemos receber comissão sem custo adicional para você. <a href="/termos/" class="underline hover:text-primary-600 dark:hover:text-primary-400">Saiba como verificamos</a>.</p>
+  <div data-pagefind-ignore="all" class="af-ficha__disclaimer">
+    <p>• Preço e estoque sujeitos a alteração sem aviso prévio pela loja parceira.</p>
+    <p>
+      • <strong>Link de afiliado:</strong> podemos receber comissão sem custo adicional para você.
+      <a href="{{ "/termos/" | relURL }}" class="af-ficha__inline-link">Saiba como verificamos</a>.
+    </p>
   </div>
-</div>
+</section>
