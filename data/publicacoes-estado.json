@@ -1,0 +1,70 @@
+{
+  "offers": {
+    "cafe-orfeu-classico-graos-250g-torra-media": {
+      "last_posted_price_cents": 3183,
+      "last_url": "https://link.amazon/B01XehVyg",
+      "produto_id": "B01XEHVYG",
+      "site_url": "https://achadinhosflash.net.br/ofertas/cafe-orfeu-classico-graos-250g-torra-media/",
+      "social_prepared_at": "2026-12-04T20:07:12.693899+00:00",
+      "social_prepared_price_cents": 3183,
+      "telegram_message_id": 7,
+      "telegram_posted_at": "2026-12-04T17:40:22.424427+00:00"
+    },
+    "carregador-4-pilhas-philips-aa-2450mah": {
+      "produto_id": null,
+      "social_prepared_at": "2026-12-04T20:07:12.721450+00:00",
+      "social_prepared_price_cents": 12600
+    },
+    "creatina-dark-lab-pure-500g-sem-sabor": {
+      "produto_id": null,
+      "social_prepared_at": "2026-12-04T20:07:12.727456+00:00",
+      "social_prepared_price_cents": 3900
+    },
+    "fone-philips-bluetoorh-tws-tat1109bk-00-24h-bateria": {
+      "produto_id": "B0371AOTH",
+      "social_prepared_at": "2026-12-04T20:07:12.729747+00:00",
+      "social_prepared_price_cents": 8900
+    },
+    "kit-12-utensilios-silicone-cabo-madeira-220c-preto": {
+      "produto_id": null,
+      "social_prepared_at": "2026-12-04T20:07:12.742691+00:00",
+      "social_prepared_price_cents": 3899
+    },
+    "kit-3-camisetas-dry-alpha-lobo": {
+      "produto_id": null,
+      "social_prepared_at": "2026-12-04T20:07:12.745556+00:00",
+      "social_prepared_price_cents": 9999
+    },
+    "kit-6-pares-meia-puma-colors-heart-cano-medio": {
+      "produto_id": null,
+      "social_prepared_at": "2026-12-04T20:07:12.780764+00:00",
+      "social_prepared_price_cents": 5414
+    },
+    "kit-6-xicaras-cafe-expresso-vidro-duplo-90ml-borossilicato": {
+      "produto_id": "B0HKIEWAZ",
+      "social_prepared_at": "2026-12-04T20:07:12.785827+00:00",
+      "social_prepared_price_cents": 3790
+    },
+    "kit-detox-capilar-1-5l-eae-cosmetic": {
+      "produto_id": null,
+      "social_prepared_at": "2026-12-04T20:07:12.786548+00:00",
+      "social_prepared_price_cents": 12999
+    },
+    "meia-lupo-feminina": {
+      "produto_id": "B0JIFHXCX",
+      "social_prepared_at": "2026-12-04T20:07:12.787099+00:00",
+      "social_prepared_price_cents": 3680
+    },
+    "roku-streaming-stick-hd-fhd-controle-voz": {
+      "produto_id": null,
+      "social_prepared_at": "2026-12-04T20:07:12.802862+00:00",
+      "social_prepared_price_cents": 29990
+    },
+    "short-praia-masculino-ziper-secagem-rapida": {
+      "produto_id": null,
+      "social_prepared_at": "2026-12-04T20:07:12.805047+00:00",
+      "social_prepared_price_cents": 2970
+    }
+  },
+  "version": 1
+}

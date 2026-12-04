@@ -1,0 +1,86 @@
+name: Pipeline Achadinhos Flash
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "content/ofertas/**"
+      - "config/**"
+      - "layouts/**"
+      - "scripts/**"
+      - ".github/workflows/pipeline.yml"
+  schedule:
+    # Roda a cada 3 horas para checar preços e distribuir ofertas pendentes
+    - cron: "0 */3 * * *"
+  workflow_dispatch:
+
+# Evita concorrência entre push manual e execução agendada
+concurrency:
+  group: achadinhos-pipeline-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  HUGO_VERSION: "0.170.0"
+
+jobs:
+  validate-build-and-distribute:
+    runs-on: ubuntu-latest
+    # Evita loop caso o próprio bot faça push de estado
+    if: github.actor != 'github-actions[bot]'
+
+    steps:
+      - name: Checkout com submódulos
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Cache do binário Hugo Extended
+        id: cache-hugo
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/bin/hugo
+          key: hugo-extended-${{ runner.os }}-${{ env.HUGO_VERSION }}
+
+      - name: Instalar Hugo Extended
+        if: steps.cache-hugo.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.local/bin
+          curl -fsSL "https://github.com/gohugoio/hugo/releases/download/v${HUGO_VERSION}/hugo_extended_${HUGO_VERSION}_linux-amd64.tar.gz" -o /tmp/hugo.tar.gz
+          tar -xzf /tmp/hugo.tar.gz -C /tmp hugo
+          install -m 0755 /tmp/hugo ~/.local/bin/hugo
+          rm -f /tmp/hugo /tmp/hugo.tar.gz
+
+      - name: Adicionar Hugo ao PATH
+        run: echo "${HOME}/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Sincronizar preços oficiais
+        env:
+          AMAZON_ACCESS_KEY: ${{ secrets.AMAZON_ACCESS_KEY }}
+          AMAZON_SECRET_KEY: ${{ secrets.AMAZON_SECRET_KEY }}
+          AMAZON_PARTNER_TAG: ${{ secrets.AMAZON_PARTNER_TAG }}
+        run: python3 scripts/sync-precos.py
+
+      - name: Validar build estático e SEO
+        run: ./scripts/validar-build.sh --strict --clean
+
+      - name: Publicar no Telegram e preparar fila social
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          python3 scripts/postar-telegram.py
+          python3 scripts/preparar-social.py
+
+      - name: Persistir estado e preços atualizados
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add content/ofertas data/publicacoes-estado.json data/social-queue.json
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: atualiza precos e estado de publicacoes [skip ci]"
+            git pull --rebase origin "${GITHUB_REF_NAME}"
+            git push origin "${GITHUB_REF_NAME}"
+          fi
