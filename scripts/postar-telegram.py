@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Publica ofertas elegíveis do Hugo no Telegram com controle de estado."""
+"""Publica ofertas elegíveis do Hugo no Telegram com janela diária, cadência e 1 alerta de queda."""
 
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import html
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -16,10 +17,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
 CAPTION_LIMIT = 1024
-# Formatos preferidos no sendPhoto; .avif fica como fallback por menor compatibilidade na API.
 IMAGE_EXTENSIONS = (".webp", ".jpg", ".jpeg", ".png", ".avif")
 PREFERRED_IMAGE_EXTENSIONS = IMAGE_EXTENSIONS[:-1]
 MIME_TYPES = {
@@ -31,9 +32,28 @@ MIME_TYPES = {
 }
 
 
+def get_timezone(tz_name: str) -> ZoneInfo | timezone:
+    try:
+        return ZoneInfo(tz_name)
+    except ZoneInfoNotFoundError:
+        if tz_name in ("America/Sao_Paulo", "BRT", "-03:00"):
+            return timezone(timedelta(hours=-3), name="America/Sao_Paulo")
+        print(
+            f"[AVISO] Fuso '{tz_name}' indisponível no sistema; usando UTC-3 (America/Sao_Paulo).",
+            file=sys.stderr,
+        )
+        return timezone(timedelta(hours=-3), name="America/Sao_Paulo")
+
+
+def parse_hour_bound(value: int, flag: str) -> int:
+    if not 0 <= value <= 24:
+        raise ValueError(f"{flag} deve estar entre 0 e 24 (recebido: {value}).")
+    return value
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Envia ofertas publicadas para o Telegram de forma idempotente."
+        description="Envia ofertas para o Telegram com janela diária, intervalo mínimo e 1 alerta de queda."
     )
     parser.add_argument(
         "--content-dir",
@@ -58,8 +78,42 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--limit",
         type=int,
-        default=None,
-        help="Limita a quantidade máxima de envios na execução.",
+        default=1,
+        help="Máximo de envios por execução do script (padrão: 1 para cadência natural via cron).",
+    )
+    parser.add_argument(
+        "--start-hour",
+        type=int,
+        default=7,
+        help="Hora inicial da janela diária (0-24, padrão: 7).",
+    )
+    parser.add_argument(
+        "--end-hour",
+        type=int,
+        default=21,
+        help="Hora final da janela diária (0-24, padrão: 21).",
+    )
+    parser.add_argument(
+        "--timezone",
+        default="America/Sao_Paulo",
+        help="Fuso horário da janela diária (padrão: America/Sao_Paulo).",
+    )
+    parser.add_argument(
+        "--min-interval-minutes",
+        type=int,
+        default=45,
+        help="Intervalo mínimo em minutos entre publicações no canal (padrão: 45).",
+    )
+    parser.add_argument(
+        "--min-drop-percent",
+        type=float,
+        default=5.0,
+        help="Queda percentual mínima para disparar o alerta único de queda (padrão: 5.0).",
+    )
+    parser.add_argument(
+        "--ignore-schedule",
+        action="store_true",
+        help="Ignora janela horária e intervalo mínimo (útil para testes pontuais).",
     )
     parser.add_argument(
         "--dry-run",
@@ -70,7 +124,6 @@ def parse_args() -> argparse.Namespace:
 
 
 def extract_base_url(config_path: Path) -> str:
-    # Fallback seguro evita quebra de formatação quando baseURL não está definido.
     fallback = "https://example.com/"
     if not config_path.exists():
         return fallback
@@ -92,7 +145,6 @@ def extract_base_url(config_path: Path) -> str:
 
 
 def extract_frontmatter(markdown_text: str) -> dict[str, Any]:
-    # Parser leve de front matter simples (YAML `---` ou TOML `+++`) sem libs externas.
     lines = markdown_text.splitlines()
     if not lines:
         return {}
@@ -136,7 +188,6 @@ def parse_bool(value: Any, default: bool = False) -> bool:
 
 
 def parse_price_to_cents(value: Any) -> int | None:
-    # Aritmética em centavos evita erros de ponto flutuante na comparação de preços.
     if value is None or value == "" or isinstance(value, bool):
         return None
     if isinstance(value, int):
@@ -175,7 +226,6 @@ def is_valid_telegram_url(url: str) -> bool:
 def _resolve_bundle_file(bundle_dir: Path, fm_image: Any) -> Path | None:
     if not fm_image:
         return None
-    # Garante que o caminho explícito permaneça contido dentro do page bundle.
     candidate = (bundle_dir / str(fm_image).lstrip("./")).resolve()
     if candidate.is_file() and bundle_dir.resolve() in candidate.parents:
         return candidate
@@ -275,7 +325,6 @@ def find_previous_state(
     if slug in state_offers and isinstance(state_offers[slug], dict):
         return slug, state_offers[slug]
 
-    # Fallback por produto_id evita repostagem se o slug da oferta for renomeado.
     if produto_id:
         for existing_slug, entry in state_offers.items():
             if isinstance(entry, dict) and entry.get("produto_id") == produto_id:
@@ -284,16 +333,71 @@ def find_previous_state(
     return None, None
 
 
-def should_post(offer: dict[str, Any], prev_state: dict[str, Any] | None) -> tuple[bool, str]:
+def should_post(
+    offer: dict[str, Any], prev_state: dict[str, Any] | None, min_drop_percent: float
+) -> tuple[bool, str]:
     if not prev_state or prev_state.get("telegram_message_id") is None:
         return True, "nova_oferta"
 
+    # Garante no máximo 1 alerta de queda de preço por oferta.
+    if parse_bool(prev_state.get("price_drop_alert_sent"), default=False):
+        return False, "alerta_queda_ja_enviado"
+
     last_cents = prev_state.get("last_posted_price_cents")
     current_cents = offer["price_cents"]
-    if isinstance(last_cents, int) and current_cents < last_cents:
-        return True, f"queda_preco ({format_brl(last_cents)} -> {format_brl(current_cents)})"
+    if isinstance(last_cents, int) and last_cents > 0 and current_cents < last_cents:
+        drop_pct = ((last_cents - current_cents) / last_cents) * 100.0
+        if drop_pct >= min_drop_percent:
+            return (
+                True,
+                f"queda_preco ({format_brl(last_cents)} -> {format_brl(current_cents)}, -{drop_pct:.1f}%)",
+            )
+        return False, f"queda_abaixo_do_minimo ({drop_pct:.1f}% < {min_drop_percent:.1f}%)"
 
     return False, "sem_novidade_ou_queda"
+
+
+def parse_iso_timestamp(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        dt = datetime.fromisoformat(value.strip())
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def get_last_global_post_time(state: dict[str, Any]) -> datetime | None:
+    latest: datetime | None = None
+    meta = state.get("meta")
+    if isinstance(meta, dict):
+        meta_dt = parse_iso_timestamp(meta.get("last_posted_at"))
+        if meta_dt and (latest is None or meta_dt > latest):
+            latest = meta_dt
+
+    offers_state = state.get("offers")
+    if isinstance(offers_state, dict):
+        for entry in offers_state.values():
+            if not isinstance(entry, dict):
+                continue
+            dt = parse_iso_timestamp(entry.get("telegram_posted_at"))
+            if dt and (latest is None or dt > latest):
+                latest = dt
+
+    return latest
+
+
+def is_within_daily_window(local_now: datetime, start_hour: int, end_hour: int) -> bool:
+    if start_hour == end_hour:
+        return True
+    current_minutes = local_now.hour * 60 + local_now.minute
+    start_minutes = start_hour * 60
+    end_minutes = end_hour * 60
+    if start_minutes < end_minutes:
+        return start_minutes <= current_minutes < end_minutes
+    return current_minutes >= start_minutes or current_minutes < end_minutes
 
 
 def _format_link_line(label: str, url: str, icon: str = "🔗") -> str:
@@ -336,7 +440,6 @@ def build_caption(offer: dict[str, Any], reason: str) -> str:
     if len(caption) <= CAPTION_LIMIT:
         return caption
 
-    # Reduz progressivamente o título para manter tags HTML íntegras dentro do limite.
     max_len = len(offer["title"])
     while max_len > 10:
         max_len = int(max_len * 0.8)
@@ -344,8 +447,10 @@ def build_caption(offer: dict[str, Any], reason: str) -> str:
         if len(candidate) <= CAPTION_LIMIT:
             return candidate
 
-    price_now = html.escape(format_brl(offer["price_cents"]))
-    return f"🔥 <b>Oferta</b>\n<b>Por: {price_now}</b>\n{html.escape(offer['primary_url'])}"[:CAPTION_LIMIT]
+    # Fallback seguro sem tags HTML abertas caso a URL seja muito longa.
+    price_now = format_brl(offer["price_cents"])
+    plain_fallback = f"🔥 Oferta\nPor: {price_now}\n{offer['primary_url']}"
+    return html.escape(plain_fallback[:CAPTION_LIMIT])
 
 
 def build_reply_markup(url: str) -> str | None:
@@ -438,8 +543,7 @@ def send_offer(token: str, chat_id: str, offer: dict[str, Any], reason: str) -> 
                 chat_id, caption, reply_markup, image_path
             )
             return telegram_post(token, "sendPhoto", payload, content_type)
-        except RuntimeError as exc:
-            # Fallback para texto evita perder a publicação quando o Telegram rejeita a mídia.
+        except (RuntimeError, OSError) as exc:
             print(
                 f"[AVISO] sendPhoto falhou para '{offer['slug']}' ({exc}); fallback para sendMessage.",
                 file=sys.stderr,
@@ -450,7 +554,7 @@ def send_offer(token: str, chat_id: str, offer: dict[str, Any], reason: str) -> 
 
 def load_state(state_path: Path) -> dict[str, Any]:
     if not state_path.exists():
-        return {"version": 1, "offers": {}}
+        return {"version": 1, "meta": {}, "offers": {}}
 
     try:
         data = json.loads(state_path.read_text(encoding="utf-8"))
@@ -459,18 +563,26 @@ def load_state(state_path: Path) -> dict[str, Any]:
 
     if not isinstance(data, dict) or not isinstance(data.get("offers"), dict):
         raise RuntimeError(f"Estrutura inválida no arquivo de estado '{state_path}'.")
+    if not isinstance(data.get("meta"), dict):
+        data["meta"] = {}
     return data
 
 
 def save_state(state_path: Path, state: dict[str, Any]) -> None:
     state_path.parent.mkdir(parents=True, exist_ok=True)
-    # Grava em arquivo temporário único e substitui atomicamente para evitar estado parcial.
     tmp_path = state_path.parent / f".{state_path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
-    tmp_path.write_text(
-        json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
-    tmp_path.replace(state_path)
+    try:
+        tmp_path.write_text(
+            json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        tmp_path.replace(state_path)
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
 
 
 def _record_publication(
@@ -479,20 +591,28 @@ def _record_publication(
     state: dict[str, Any],
     offer: dict[str, Any],
     prev_slug: str | None,
+    prev_state: dict[str, Any] | None,
     message_id: int,
+    reason: str,
+    posted_at_iso: str,
 ) -> None:
     slug = offer["slug"]
     if prev_slug and prev_slug != slug:
         state_offers.pop(prev_slug, None)
 
+    already_alerted = bool(prev_state and parse_bool(prev_state.get("price_drop_alert_sent")))
+    is_drop = reason.startswith("queda_preco")
+
     state_offers[slug] = {
         "produto_id": offer["produto_id"],
-        "telegram_posted_at": datetime.now(timezone.utc).isoformat(),
+        "telegram_posted_at": posted_at_iso,
         "telegram_message_id": message_id,
         "last_posted_price_cents": offer["price_cents"],
+        "price_drop_alert_sent": already_alerted or is_drop,
         "last_url": offer["primary_url"],
         "site_url": offer["site_url"],
     }
+    state["meta"]["last_posted_at"] = posted_at_iso
     try:
         save_state(state_path, state)
     except OSError as exc:
@@ -503,8 +623,21 @@ def _record_publication(
 
 def main() -> int:
     args = parse_args()
-    if args.limit is not None and args.limit < 0:
+    try:
+        start_hour = parse_hour_bound(args.start_hour, "--start-hour")
+        end_hour = parse_hour_bound(args.end_hour, "--end-hour")
+    except ValueError as exc:
+        print(f"Erro: {exc}", file=sys.stderr)
+        return 1
+
+    if args.limit < 0:
         print("Erro: --limit não pode ser negativo.", file=sys.stderr)
+        return 1
+    if args.min_interval_minutes < 0:
+        print("Erro: --min-interval-minutes não pode ser negativo.", file=sys.stderr)
+        return 1
+    if args.min_drop_percent < 0:
+        print("Erro: --min-drop-percent não pode ser negativo.", file=sys.stderr)
         return 1
 
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
@@ -516,6 +649,10 @@ def main() -> int:
         )
         return 1
 
+    tz = get_timezone(args.timezone)
+    now_utc = datetime.now(timezone.utc)
+    now_local = now_utc.astimezone(tz)
+
     state_path = Path(args.state_file)
     try:
         base_url = extract_base_url(Path(args.config_file))
@@ -525,19 +662,42 @@ def main() -> int:
         print(f"Erro: {exc}", file=sys.stderr)
         return 1
 
+    if not args.ignore_schedule and not is_within_daily_window(now_local, start_hour, end_hour):
+        print(
+            f"Fora da janela diária ({start_hour:02d}h–{end_hour:02d}h em {args.timezone}; "
+            f"agora {now_local.strftime('%H:%M')}). Nenhum envio realizado."
+        )
+        return 0
+
+    if not args.ignore_schedule and args.min_interval_minutes > 0:
+        last_post = get_last_global_post_time(state)
+        if last_post is not None:
+            elapsed = now_utc - last_post
+            min_delta = timedelta(minutes=args.min_interval_minutes)
+            if elapsed < min_delta:
+                wait_min = max(1, math.ceil((min_delta - elapsed).total_seconds() / 60))
+                print(
+                    f"Intervalo mínimo ({args.min_interval_minutes} min) ainda não atingido "
+                    f"(aguarde ~{wait_min} min). Nenhum envio realizado."
+                )
+                return 0
+
     state_offers: dict[str, Any] = state["offers"]
-    sent_count = 0
-
+    eligible_queue: list[tuple[dict[str, Any], str | None, dict[str, Any] | None, str]] = []
     for offer in offers:
-        if args.limit is not None and sent_count >= args.limit:
-            break
-
         slug = offer["slug"]
         prev_slug, prev = find_previous_state(state_offers, slug, offer["produto_id"])
-        eligible, reason = should_post(offer, prev)
-        if not eligible:
-            continue
+        eligible, reason = should_post(offer, prev, args.min_drop_percent)
+        if eligible:
+            eligible_queue.append((offer, prev_slug, prev, reason))
 
+    if not eligible_queue:
+        print("Concluído. Envios processados: 0 (sem novas ofertas ou quedas elegíveis).")
+        return 0
+
+    sent_count = 0
+    for offer, prev_slug, prev, reason in eligible_queue[: args.limit]:
+        slug = offer["slug"]
         if args.dry_run:
             print(f"[DRY-RUN] slug={slug} motivo={reason} url={offer['primary_url']}")
             print(build_caption(offer, reason))
@@ -545,9 +705,20 @@ def main() -> int:
             sent_count += 1
             continue
 
+        posted_at_iso = datetime.now(timezone.utc).isoformat()
         try:
             message_id = send_offer(token, chat_id, offer, reason)
-            _record_publication(state_offers, state_path, state, offer, prev_slug, message_id)
+            _record_publication(
+                state_offers,
+                state_path,
+                state,
+                offer,
+                prev_slug,
+                prev,
+                message_id,
+                reason,
+                posted_at_iso,
+            )
         except RuntimeError as exc:
             print(f"[ERRO] Falha ao processar '{slug}': {exc}", file=sys.stderr)
             return 1
@@ -555,7 +726,11 @@ def main() -> int:
         print(f"[OK] slug={slug} message_id={message_id} motivo={reason}")
         sent_count += 1
 
-    print(f"Concluído. Envios processados: {sent_count}")
+    print(
+        f"Concluído. Envios processados: {sent_count} "
+        f"(restantes na fila: {max(0, len(eligible_queue) - sent_count)}, "
+        f"janela: {start_hour:02d}h–{end_hour:02d}h)"
+    )
     return 0
 
 

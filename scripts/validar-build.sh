@@ -5,11 +5,13 @@
 #            1) Sincronização opcional de preços (--sync-prices)
 #            2) Auditoria estrita de front matter e taxonomias (nova-oferta.sh --check)
 #            3) Build Hugo (--strict respeitado sem fallback silencioso)
-#            4) Auditoria de JSON-LD (Product/Offer) e coerência de preços
+#            4) Auditoria de JSON-LD (Product/Offer), metadados SEO e coerência de preços
 # ==============================================================================
 
 set -euo pipefail
-shopt -s inherit_errexit
+if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )); then
+  shopt -s inherit_errexit
+fi
 
 readonly SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 readonly ROOT_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
@@ -55,11 +57,16 @@ ofertas_dir = Path(sys.argv[2])
 content_ofertas_dir = Path(sys.argv[3])
 
 FRONTMATTER_RE = re.compile(r"\A---\s*\r?\n(.*?)\r?\n---(?:\r?\n|$)", re.S)
-BRL_PRICE_RE = re.compile(r"^R\$\s*([1-9]\d{0,2}(?:\.\d{3})*),(\d{2})$")
+BRL_PRICE_RE = re.compile(r"^R\$\s*(0|[1-9]\d{0,2}(?:\.\d{3})*),(\d{2})$")
 JSON_PRICE_RE = re.compile(r"^(\d+)(?:\.(\d{1,2}))?$")
 SCRIPT_LD_RE = re.compile(
     r'<script\b[^>]*type=["\']?application/ld\+json["\']?[^>]*>(.*?)</script>',
     re.S | re.I,
+)
+TITLE_TAG_RE = re.compile(r"<title\b[^>]*>(.*?)</title>", re.S | re.I)
+NOINDEX_RE = re.compile(
+    r'<meta\b[^>]*name=["\']?robots["\']?[^>]*content=["\'][^"\']*noindex',
+    re.I,
 )
 
 
@@ -246,6 +253,13 @@ def validate_page(target_path: Path, require_product: bool, expected_meta: dict 
     except UnicodeDecodeError as exc:
         fail(f"Codificação UTF-8 inválida em {label}: {exc}")
 
+    title_match = TITLE_TAG_RE.search(html_text)
+    if not title_match or not re.sub(r"<[^>]+>", "", title_match.group(1)).strip():
+        fail(f"Tag <title> ausente ou vazia em {label}")
+
+    if require_product and NOINDEX_RE.search(html_text):
+        fail(f"Meta robots 'noindex' detectada em oferta publicada: {label}")
+
     raw_blocks = SCRIPT_LD_RE.findall(html_text)
     if not raw_blocks:
         if not require_product:
@@ -270,10 +284,15 @@ def validate_page(target_path: Path, require_product: bool, expected_meta: dict 
     if require_product and "Product" not in found_types:
         fail(f"Schema 'Product' obrigatório ausente em {label}.")
 
-    print(f"✅ OK: JSON-LD validado em {label}.")
+    print(f"✅ OK: JSON-LD e SEO validados em {label}.")
 
 
 def main_py() -> None:
+    if not (public_dir / "index.html").is_file():
+        fail("public/index.html não foi gerado pelo build do Hugo.")
+    if not (public_dir / "sitemap.xml").is_file():
+        fail("public/sitemap.xml não foi gerado pelo build do Hugo.")
+
     offers_meta = get_active_offers_meta()
     targets, require_product = get_target_htmls(set(offers_meta.keys()))
     for target in targets:

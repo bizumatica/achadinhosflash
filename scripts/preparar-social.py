@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Gera fila/copies para Pinterest, Instagram e TikTok de forma idempotente."""
+"""Gera fila/copies para Pinterest, Instagram e TikTok de forma idempotente e sem duplicatas."""
 
 from __future__ import annotations
 
@@ -11,11 +11,13 @@ from pathlib import Path
 import re
 import sys
 from typing import Any
+import unicodedata
 import urllib.parse
 import uuid
 
 
 IMAGE_EXTENSIONS = (".webp", ".jpg", ".jpeg", ".png", ".avif")
+PREFERRED_IMAGE_EXTENSIONS = IMAGE_EXTENSIONS[:-1]
 PINTEREST_TITLE_LIMIT = 100
 PINTEREST_DESC_LIMIT = 500
 SOCIAL_CAPTION_LIMIT = 2200
@@ -31,6 +33,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--queue-file", default="data/social-queue.json", help="Fila social gerada.")
     parser.add_argument("--slug", default=None, help="Filtra apenas a oferta com este slug.")
     parser.add_argument("--limit", type=int, default=None, help="Limite máximo de itens por execução.")
+    parser.add_argument(
+        "--min-drop-percent",
+        type=float,
+        default=5.0,
+        help="Queda percentual mínima para disparar o alerta único social (padrão: 5.0).",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Exibe payloads sem gravar arquivos.")
     return parser.parse_args()
 
@@ -61,25 +69,43 @@ def parse_frontmatter(markdown_text: str) -> dict[str, Any]:
         return {}
 
     data: dict[str, Any] = {}
+    current_list_key: str | None = None
+
     for raw_line in lines[1:end_idx]:
-        line = raw_line.strip()
-        if not line or line.startswith("#") or ":" not in line:
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
             continue
-        key, raw_val = line.split(":", 1)
-        val = raw_val.strip()
-        if val.startswith("[") and val.endswith("]"):
-            data[key.strip()] = [
+
+        if current_list_key and raw_line.lstrip().startswith("- "):
+            item = raw_line.lstrip()[2:].strip().strip("\"'")
+            if item:
+                data[current_list_key].append(item)
+            continue
+
+        current_list_key = None
+        if ":" not in stripped:
+            continue
+
+        key, raw_val = stripped.split(":", 1)
+        clean_key = key.strip()
+        val = re.sub(r"\s+#.*$", "", raw_val.strip()).strip()
+
+        if val == "":
+            data[clean_key] = []
+            current_list_key = clean_key
+        elif val.startswith("[") and val.endswith("]"):
+            data[clean_key] = [
                 item.strip().strip("\"'") for item in val[1:-1].split(",") if item.strip()
             ]
         elif len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
-            data[key.strip()] = val[1:-1]
+            data[clean_key] = val[1:-1]
         else:
-            data[key.strip()] = val
+            data[clean_key] = val
+
     return data
 
 
 def parse_price_cents(value: Any) -> int | None:
-    # Aritmética inteira em centavos evita distorções como "31.8" -> 318.
     if value is None or value == "" or isinstance(value, bool):
         return None
     if isinstance(value, int):
@@ -130,11 +156,18 @@ def load_json_dict(path: Path, default: dict[str, Any], required_key: str) -> di
 def atomic_write_json(path: Path, data: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = path.parent / f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
-    tmp_path.write_text(
-        json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
-    tmp_path.replace(path)
+    try:
+        tmp_path.write_text(
+            json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        tmp_path.replace(path)
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
 
 
 def find_state_entry(
@@ -149,19 +182,52 @@ def find_state_entry(
     return None, None
 
 
-def should_prepare_social(price_cents: int, prev_state: dict[str, Any] | None) -> tuple[bool, str]:
+def should_prepare_social(
+    price_cents: int, prev_state: dict[str, Any] | None, min_drop_percent: float
+) -> tuple[bool, str]:
     if not prev_state or prev_state.get("social_prepared_price_cents") is None:
         return True, "nova_oferta"
+
+    if bool(prev_state.get("social_drop_alert_sent")):
+        return False, "alerta_queda_ja_preparado"
+
     prev_cents = prev_state.get("social_prepared_price_cents")
-    # Reage apenas em queda real de preço, evitando ruído quando o preço sobe.
-    if isinstance(prev_cents, int) and price_cents < prev_cents:
-        return True, f"queda_preco ({format_brl(prev_cents)} -> {format_brl(price_cents)})"
+    if isinstance(prev_cents, int) and prev_cents > 0 and price_cents < prev_cents:
+        drop_pct = ((prev_cents - price_cents) / prev_cents) * 100.0
+        if drop_pct >= min_drop_percent:
+            return (
+                True,
+                f"queda_preco ({format_brl(prev_cents)} -> {format_brl(price_cents)}, -{drop_pct:.1f}%)",
+            )
+        return False, "queda_abaixo_do_minimo"
+
     return False, "ja_preparada"
 
 
+def _ascii_slug_token(raw: str) -> str:
+    normalized = unicodedata.normalize("NFKD", raw)
+    ascii_only = normalized.encode("ascii", "ignore").decode("ascii")
+    return re.sub(r"[^a-zA-Z0-9]", "", ascii_only).lower()
+
+
 def _build_hashtags(tags: list[str]) -> str:
-    cleaned = [f"#{re.sub(r'[^a-zA-Z0-9]', '', tag)}" for tag in tags if tag]
+    cleaned = [f"#{token}" for tag in tags if (token := _ascii_slug_token(tag))]
     return " ".join(dict.fromkeys(["#achadinhos", "#ofertas", "#promocao", *cleaned]))
+
+
+def find_bundle_image(bundle: Path, fm_image: Any) -> Path | None:
+    if fm_image:
+        candidate = (bundle / str(fm_image).lstrip("./")).resolve()
+        if candidate.is_file() and bundle.resolve() in candidate.parents:
+            return candidate
+    for ext in PREFERRED_IMAGE_EXTENSIONS:
+        for p in sorted(bundle.iterdir()):
+            if p.is_file() and p.suffix.lower() == ext:
+                return p
+    for p in sorted(bundle.iterdir()):
+        if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS:
+            return p
+    return None
 
 
 def build_social_payload(offer: dict[str, Any], reason: str) -> dict[str, Any]:
@@ -212,7 +278,9 @@ def build_social_payload(offer: dict[str, Any], reason: str) -> dict[str, Any]:
     }
 
 
-def _load_offer(bundle: Path, base_url: str, slug_filter: str | None) -> dict[str, Any] | None:
+def _load_offer(
+    bundle: Path, content_root: Path, base_url: str, slug_filter: str | None
+) -> dict[str, Any] | None:
     index_md = bundle / "index.md"
     if not bundle.is_dir() or not index_md.is_file():
         return None
@@ -237,9 +305,14 @@ def _load_offer(bundle: Path, base_url: str, slug_filter: str | None) -> dict[st
     raw_affiliate = str(fm.get("link_afiliado") or "").strip()
     primary_url = raw_affiliate if is_valid_http_url(raw_affiliate) else site_url
 
-    images = [
-        p for p in sorted(bundle.iterdir()) if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS
-    ]
+    img = find_bundle_image(bundle, fm.get("image"))
+    rel_img: str | None = None
+    if img is not None:
+        try:
+            rel_img = (Path("content/ofertas") / img.relative_to(content_root.resolve())).as_posix()
+        except ValueError:
+            rel_img = img.as_posix()
+
     stores = fm.get("stores") if isinstance(fm.get("stores"), list) else []
     tags = fm.get("tags") if isinstance(fm.get("tags"), list) else []
 
@@ -253,7 +326,7 @@ def _load_offer(bundle: Path, base_url: str, slug_filter: str | None) -> dict[st
         "tags": tags,
         "primary_url": primary_url,
         "site_url": site_url,
-        "image_path": str(images[0]) if images else None,
+        "image_path": rel_img,
     }
 
 
@@ -261,6 +334,9 @@ def main() -> int:
     args = parse_args()
     if args.limit is not None and args.limit < 0:
         print("Erro: --limit não pode ser negativo.", file=sys.stderr)
+        return 1
+    if args.min_drop_percent < 0:
+        print("Erro: --min-drop-percent não pode ser negativo.", file=sys.stderr)
         return 1
 
     content_dir = Path(args.content_dir)
@@ -286,13 +362,15 @@ def main() -> int:
         if args.limit is not None and processed >= args.limit:
             break
 
-        offer = _load_offer(bundle, base_url, args.slug)
+        offer = _load_offer(bundle, content_dir, base_url, args.slug)
         if offer is None:
             continue
 
         slug = offer["slug"]
         prev_slug, prev_state = find_state_entry(state_offers, slug, offer["produto_id"])
-        eligible, reason = should_prepare_social(offer["price_cents"], prev_state)
+        eligible, reason = should_prepare_social(
+            offer["price_cents"], prev_state, args.min_drop_percent
+        )
         if not eligible:
             continue
 
@@ -304,6 +382,9 @@ def main() -> int:
             processed += 1
             continue
 
+        already_alerted = bool(prev_state and prev_state.get("social_drop_alert_sent"))
+        is_drop = reason.startswith("queda_preco")
+
         if prev_slug and prev_slug != slug:
             queue_items.pop(prev_slug, None)
             entry = state_offers.pop(prev_slug)
@@ -313,6 +394,7 @@ def main() -> int:
         entry["produto_id"] = offer["produto_id"]
         entry["social_prepared_at"] = payload["prepared_at"]
         entry["social_prepared_price_cents"] = offer["price_cents"]
+        entry["social_drop_alert_sent"] = already_alerted or is_drop
         state_offers[slug] = entry
         queue_items[slug] = payload
         processed += 1

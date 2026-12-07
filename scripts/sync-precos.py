@@ -1,234 +1,415 @@
 #!/usr/bin/env python3
-"""
-scripts/sync-precos.py
-Sincroniza preco_por, preco_verificado_em e lastmod das ofertas publicadas
-usando APIs oficiais de afiliados (credenciais via variáveis de ambiente).
-
-Uso:
-  python3 scripts/sync-precos.py --dry-run
-  python3 scripts/sync-precos.py
-"""
+"""Gera fila/copies para Pinterest, Instagram e TikTok de forma idempotente e sem duplicatas."""
 
 from __future__ import annotations
 
 import argparse
-import datetime as dt
-import hashlib
-import hmac
+from datetime import datetime, timezone
 import json
 import os
+from pathlib import Path
 import re
 import sys
-import time
-import urllib.error
-import urllib.request
-from pathlib import Path
-
-ROOT_DIR = Path(__file__).resolve().parent.parent
-CONTENT_OFERTAS_DIR = ROOT_DIR / "content" / "ofertas"
-FRONTMATTER_RE = re.compile(r"\A(---\s*\n)(.*?)(\n---\s*(?:\n|\Z))", re.S)
+from typing import Any
+import unicodedata
+import urllib.parse
+import uuid
 
 
-def now_iso_br() -> str:
-    tz_br = dt.timezone(dt.timedelta(hours=-3))
-    return dt.datetime.now(tz_br).isoformat(timespec="seconds")
+IMAGE_EXTENSIONS = (".webp", ".jpg", ".jpeg", ".png", ".avif")
+PREFERRED_IMAGE_EXTENSIONS = IMAGE_EXTENSIONS[:-1]
+PINTEREST_TITLE_LIMIT = 100
+PINTEREST_DESC_LIMIT = 500
+SOCIAL_CAPTION_LIMIT = 2200
 
 
-def parse_brl_cents(raw: str) -> int:
-    digits = re.sub(r"[^0-9]", "", raw or "")
-    return int(digits) if digits else 0
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Prepara payloads sociais (Pinterest, Instagram e TikTok) a partir das ofertas."
+    )
+    parser.add_argument("--content-dir", default="content/ofertas", help="Diretório das ofertas.")
+    parser.add_argument("--config-file", default="config/_default/hugo.toml", help="Config do Hugo.")
+    parser.add_argument("--state-file", default="data/publicacoes-estado.json", help="Estado global.")
+    parser.add_argument("--queue-file", default="data/social-queue.json", help="Fila social gerada.")
+    parser.add_argument("--slug", default=None, help="Filtra apenas a oferta com este slug.")
+    parser.add_argument("--limit", type=int, default=None, help="Limite máximo de itens por execução.")
+    parser.add_argument(
+        "--min-drop-percent",
+        type=float,
+        default=5.0,
+        help="Queda percentual mínima para disparar o alerta único social (padrão: 5.0).",
+    )
+    parser.add_argument("--dry-run", action="store_true", help="Exibe payloads sem gravar arquivos.")
+    return parser.parse_args()
 
 
-def format_brl(value: float) -> str:
-    formatted = f"{value:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+def extract_base_url(config_path: Path) -> str:
+    fallback = "https://example.com/"
+    if not config_path.exists():
+        return fallback
+    try:
+        content = config_path.read_text(encoding="utf-8")
+    except OSError:
+        return fallback
+
+    match = re.search(r'^\s*baseURL\s*=\s*[\'"]([^\'"]+)[\'"]', content, re.MULTILINE)
+    if not match or not match.group(1).strip():
+        return fallback
+    url = match.group(1).strip()
+    return url if url.endswith("/") else f"{url}/"
+
+
+def parse_frontmatter(markdown_text: str) -> dict[str, Any]:
+    lines = markdown_text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return {}
+
+    end_idx = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), None)
+    if end_idx is None:
+        return {}
+
+    data: dict[str, Any] = {}
+    current_list_key: str | None = None
+
+    for raw_line in lines[1:end_idx]:
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+
+        if current_list_key and raw_line.lstrip().startswith("- "):
+            item = raw_line.lstrip()[2:].strip().strip("\"'")
+            if item:
+                data[current_list_key].append(item)
+            continue
+
+        current_list_key = None
+        if ":" not in stripped:
+            continue
+
+        key, raw_val = stripped.split(":", 1)
+        clean_key = key.strip()
+        val = re.sub(r"\s+#.*$", "", raw_val.strip()).strip()
+
+        if val == "":
+            data[clean_key] = []
+            current_list_key = clean_key
+        elif val.startswith("[") and val.endswith("]"):
+            data[clean_key] = [
+                item.strip().strip("\"'") for item in val[1:-1].split(",") if item.strip()
+            ]
+        elif len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+            data[clean_key] = val[1:-1]
+        else:
+            data[clean_key] = val
+
+    return data
+
+
+def parse_price_cents(value: Any) -> int | None:
+    if value is None or value == "" or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value * 100
+    if isinstance(value, float):
+        return round(value * 100)
+
+    cleaned = re.sub(r"[^\d,\.]", "", str(value).strip())
+    if not cleaned:
+        return None
+    if "," in cleaned and "." in cleaned:
+        cleaned = (
+            cleaned.replace(".", "").replace(",", ".")
+            if cleaned.rfind(",") > cleaned.rfind(".")
+            else cleaned.replace(",", "")
+        )
+    elif "," in cleaned:
+        cleaned = cleaned.replace(",", ".")
+
+    try:
+        return round(float(cleaned) * 100)
+    except ValueError:
+        return None
+
+
+def format_brl(cents: int) -> str:
+    formatted = f"{cents / 100:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
     return f"R$ {formatted}"
 
 
-def get_scalar(fm: str, key: str) -> str:
-    m = re.search(rf"(?m)^{re.escape(key)}:\s*(.+)$", fm)
-    if not m:
-        return ""
-    val = re.sub(r"\s+#.*$", "", m.group(1).strip()).strip()
-    if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
-        return val[1:-1]
-    return val
+def is_valid_http_url(url: str) -> bool:
+    parsed = urllib.parse.urlparse(url)
+    return parsed.scheme in ("http", "https") and bool(parsed.netloc)
 
 
-def set_scalar(fm: str, key: str, new_value: str, quoted: bool = True) -> str:
-    formatted = f'"{new_value}"' if quoted else new_value
-    pattern = rf"(?m)^({re.escape(key)}:\s*)(.+)$"
-    updated, count = re.subn(pattern, rf"\g<1>{formatted}", fm, count=1)
-    if count == 0:
-        return f"{fm.rstrip()}\n{key}: {formatted}\n"
-    return updated
+def load_json_dict(path: Path, default: dict[str, Any], required_key: str) -> dict[str, Any]:
+    if not path.exists():
+        return default
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"Falha ao ler JSON '{path}': {exc}") from exc
+    if not isinstance(data, dict) or not isinstance(data.get(required_key), dict):
+        raise RuntimeError(f"Estrutura inválida em '{path}'.")
+    return data
 
 
-def get_first_store(fm: str) -> str:
-    m = re.search(r'(?m)^stores:\s*\[([^\]]*)\]', fm)
-    if not m:
-        return ""
-    first = m.group(1).split(",")[0].strip().strip("\"'")
-    return first
+def atomic_write_json(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.parent / f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
+    try:
+        tmp_path.write_text(
+            json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        tmp_path.replace(path)
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
 
 
-# ---------------------------------------------------------------------------
-# Provedor: Amazon PA-API v5 (AWS Signature Version 4 - stdlib pura)
-# Variáveis: AMAZON_ACCESS_KEY, AMAZON_SECRET_KEY, AMAZON_PARTNER_TAG
-# ---------------------------------------------------------------------------
-def _sign(key: bytes, msg: str) -> bytes:
-    return hmac.new(key, msg.encode("utf-8"), hashlib.sha256).digest()
+def find_state_entry(
+    state_offers: dict[str, Any], slug: str, produto_id: str | None
+) -> tuple[str | None, dict[str, Any] | None]:
+    if slug in state_offers and isinstance(state_offers[slug], dict):
+        return slug, state_offers[slug]
+    if produto_id:
+        for existing_slug, entry in state_offers.items():
+            if isinstance(entry, dict) and entry.get("produto_id") == produto_id:
+                return existing_slug, entry
+    return None, None
 
 
-def fetch_amazon_price(asin: str) -> float | None:
-    access_key = os.getenv("AMAZON_ACCESS_KEY", "").strip()
-    secret_key = os.getenv("AMAZON_SECRET_KEY", "").strip()
-    partner_tag = os.getenv("AMAZON_PARTNER_TAG", "").strip()
-    if not (access_key and secret_key and partner_tag):
-        return None
+def should_prepare_social(
+    price_cents: int, prev_state: dict[str, Any] | None, min_drop_percent: float
+) -> tuple[bool, str]:
+    if not prev_state or prev_state.get("social_prepared_price_cents") is None:
+        return True, "nova_oferta"
 
-    host = "webservices.amazon.com.br"
-    region = "us-east-1"
-    service = "ProductAdvertisingAPI"
-    endpoint = f"https://{host}/paapi5/getitems"
-    target = "com.amazon.paapi5.v1.ProductAdvertisingAPIv1.GetItems"
+    if bool(prev_state.get("social_drop_alert_sent")):
+        return False, "alerta_queda_ja_preparado"
 
-    payload = json.dumps({
-        "ItemIds": [asin],
-        "Resources": ["Offers.Listings.Price"],
-        "PartnerTag": partner_tag,
-        "PartnerType": "Associates",
-        "Marketplace": "www.amazon.com.br",
-    })
+    prev_cents = prev_state.get("social_prepared_price_cents")
+    if isinstance(prev_cents, int) and prev_cents > 0 and price_cents < prev_cents:
+        drop_pct = ((prev_cents - price_cents) / prev_cents) * 100.0
+        if drop_pct >= min_drop_percent:
+            return (
+                True,
+                f"queda_preco ({format_brl(prev_cents)} -> {format_brl(price_cents)}, -{drop_pct:.1f}%)",
+            )
+        return False, "queda_abaixo_do_minimo"
 
-    now = dt.datetime.now(dt.timezone.utc)
-    amz_date = now.strftime("%Y%m%dT%H%M%SZ")
-    date_stamp = now.strftime("%Y%m%d")
+    return False, "ja_preparada"
 
-    canonical_headers = (
-        f"content-encoding:amz-1.0\n"
-        f"content-type:application/json; charset=utf-8\n"
-        f"host:{host}\n"
-        f"x-amz-date:{amz_date}\n"
-        f"x-amz-target:{target}\n"
-    )
-    signed_headers = "content-encoding;content-type;host;x-amz-date;x-amz-target"
-    payload_hash = hashlib.sha256(payload.encode("utf-8")).hexdigest()
-    canonical_request = f"POST\n/paapi5/getitems\n\n{canonical_headers}\n{signed_headers}\n{payload_hash}"
 
-    credential_scope = f"{date_stamp}/{region}/{service}/aws4_request"
-    string_to_sign = (
-        f"AWS4-HMAC-SHA256\n{amz_date}\n{credential_scope}\n"
-        f"{hashlib.sha256(canonical_request.encode('utf-8')).hexdigest()}"
-    )
+def _ascii_slug_token(raw: str) -> str:
+    normalized = unicodedata.normalize("NFKD", raw)
+    ascii_only = normalized.encode("ascii", "ignore").decode("ascii")
+    return re.sub(r"[^a-zA-Z0-9]", "", ascii_only).lower()
 
-    k_date = _sign(f"AWS4{secret_key}".encode("utf-8"), date_stamp)
-    k_region = _sign(k_date, region)
-    k_service = _sign(k_region, service)
-    k_signing = _sign(k_service, "aws4_request")
-    signature = hmac.new(k_signing, string_to_sign.encode("utf-8"), hashlib.sha256).hexdigest()
 
-    headers = {
-        "Content-Encoding": "amz-1.0",
-        "Content-Type": "application/json; charset=utf-8",
-        "Host": host,
-        "X-Amz-Date": amz_date,
-        "X-Amz-Target": target,
-        "Authorization": (
-            f"AWS4-HMAC-SHA256 Credential={access_key}/{credential_scope}, "
-            f"SignedHeaders={signed_headers}, Signature={signature}"
-        ),
+def _build_hashtags(tags: list[str]) -> str:
+    cleaned = [f"#{token}" for tag in tags if (token := _ascii_slug_token(tag))]
+    return " ".join(dict.fromkeys(["#achadinhos", "#ofertas", "#promocao", *cleaned]))
+
+
+def find_bundle_image(bundle: Path, fm_image: Any) -> Path | None:
+    if fm_image:
+        candidate = (bundle / str(fm_image).lstrip("./")).resolve()
+        if candidate.is_file() and bundle.resolve() in candidate.parents:
+            return candidate
+    for ext in PREFERRED_IMAGE_EXTENSIONS:
+        for p in sorted(bundle.iterdir()):
+            if p.is_file() and p.suffix.lower() == ext:
+                return p
+    for p in sorted(bundle.iterdir()):
+        if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS:
+            return p
+    return None
+
+
+def build_social_payload(offer: dict[str, Any], reason: str) -> dict[str, Any]:
+    title = offer["title"]
+    price = format_brl(offer["price_cents"])
+    cupom = offer["cupom"]
+    store = offer["store"]
+    hashtags = _build_hashtags(offer["tags"])
+    disclaimer = "Preço, cupom e estoque sujeitos a alteração."
+
+    prefix = "Queda de preço! " if reason.startswith("queda_preco") else ""
+    store_tag = f" ({store})" if store else ""
+    cupom_line = f"\nCupom: {cupom}" if cupom else ""
+    cupom_inline = f" | Cupom: {cupom}" if cupom else ""
+
+    return {
+        "slug": offer["slug"],
+        "produto_id": offer["produto_id"],
+        "reason": reason,
+        "price_cents": offer["price_cents"],
+        "primary_url": offer["primary_url"],
+        "site_url": offer["site_url"],
+        "image_path": offer["image_path"],
+        "prepared_at": datetime.now(timezone.utc).isoformat(),
+        "pinterest": {
+            "title": f"{prefix}{title} por {price}{store_tag}"[:PINTEREST_TITLE_LIMIT],
+            "description": (
+                f"{prefix}{title} por {price}{store_tag}.{cupom_line}\n"
+                f"{disclaimer}\n{hashtags}"
+            )[:PINTEREST_DESC_LIMIT],
+            "link": offer["primary_url"],
+        },
+        "instagram": {
+            "caption": (
+                f"{prefix}Achado verificado{store_tag}: {title}\n"
+                f"Por: {price}{cupom_line}\n"
+                f"Link na bio / destaques.\n\n"
+                f"{disclaimer}\n{hashtags}"
+            )[:SOCIAL_CAPTION_LIMIT],
+        },
+        "tiktok": {
+            "hook": f"{prefix}Olha esse preço{store_tag}: {price}!",
+            "caption": (
+                f"{prefix}{title} por {price}{cupom_inline}. "
+                f"{disclaimer} {hashtags}"
+            )[:SOCIAL_CAPTION_LIMIT],
+        },
     }
 
-    req = urllib.request.Request(endpoint, data=payload.encode("utf-8"), headers=headers, method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        items = data.get("ItemsResult", {}).get("Items", [])
-        listings = items[0].get("Offers", {}).get("Listings", []) if items else []
-        amount = listings[0].get("Price", {}).get("Amount") if listings else None
-        return float(amount) if amount and float(amount) > 0 else None
-    except (urllib.error.URLError, KeyError, IndexError, ValueError, TimeoutError) as exc:
-        print(f"Aviso [Amazon {asin}]: falha na consulta ({exc})", file=sys.stderr)
+
+def _load_offer(
+    bundle: Path, content_root: Path, base_url: str, slug_filter: str | None
+) -> dict[str, Any] | None:
+    index_md = bundle / "index.md"
+    if not bundle.is_dir() or not index_md.is_file():
+        return None
+    slug = bundle.name
+    if slug_filter and slug != slug_filter:
         return None
 
+    try:
+        fm = parse_frontmatter(index_md.read_text(encoding="utf-8"))
+    except OSError as exc:
+        print(f"[AVISO] Falha ao ler '{index_md}': {exc}", file=sys.stderr)
+        return None
 
-# Roteador por loja (adicione novos provedores aqui)
-PROVIDERS = {
-    "Amazon": fetch_amazon_price,
-}
+    if str(fm.get("draft", "")).strip().lower() == "true":
+        return None
 
+    price_cents = parse_price_cents(fm.get("preco_por"))
+    if price_cents is None or price_cents <= 0:
+        return None
 
-def sync_offer(index_md: Path, dry_run: bool) -> bool:
-    text = index_md.read_text(encoding="utf-8")
-    m = FRONTMATTER_RE.match(text)
-    if not m:
-        return False
+    site_url = f"{base_url}ofertas/{slug}/"
+    raw_affiliate = str(fm.get("link_afiliado") or "").strip()
+    primary_url = raw_affiliate if is_valid_http_url(raw_affiliate) else site_url
 
-    open_delim, fm, close_delim = m.groups()
-    body = text[m.end():]
+    img = find_bundle_image(bundle, fm.get("image"))
+    rel_img: str | None = None
+    if img is not None:
+        try:
+            rel_img = (Path("content/ofertas") / img.relative_to(content_root.resolve())).as_posix()
+        except ValueError:
+            rel_img = img.as_posix()
 
-    if get_scalar(fm, "draft").lower() == "true":
-        return False
-    if get_scalar(fm, "sync_preco").lower() == "false":
-        return False
+    stores = fm.get("stores") if isinstance(fm.get("stores"), list) else []
+    tags = fm.get("tags") if isinstance(fm.get("tags"), list) else []
 
-    slug = index_md.parent.name
-    store = get_first_store(fm)
-    produto_id = get_scalar(fm, "produto_id")
-
-    if not produto_id or store not in PROVIDERS:
-        return False
-
-    new_price = PROVIDERS[store](produto_id)
-    time.sleep(1.1)  # Respeita rate limit padrão (1 req/s)
-
-    if new_price is None:
-        return False
-
-    new_brl = format_brl(new_price)
-    old_brl = get_scalar(fm, "preco_por")
-    old_de = get_scalar(fm, "preco_de")
-    timestamp = now_iso_br()
-
-    new_fm = set_scalar(fm, "preco_verificado_em", timestamp, quoted=True)
-    changed = parse_brl_cents(new_brl) != parse_brl_cents(old_brl)
-
-    if changed:
-        new_fm = set_scalar(new_fm, "preco_por", new_brl, quoted=True)
-        new_fm = set_scalar(new_fm, "lastmod", timestamp, quoted=False)
-        # Evita inconsistência com nova-oferta.sh --check se preco_por >= preco_de
-        if old_de and parse_brl_cents(old_de) <= parse_brl_cents(new_brl):
-            new_fm = set_scalar(new_fm, "preco_de", "", quoted=True)
-
-    status = f"{old_brl} -> {new_brl}" if changed else f"inalterado ({old_brl})"
-    prefix = "[DRY-RUN] " if dry_run else ""
-    print(f"{prefix}OK [{slug}] ({store}/{produto_id}): {status}")
-
-    if not dry_run:
-        tmp_path = index_md.with_suffix(".md.tmp")
-        tmp_path.write_text(f"{open_delim}{new_fm}{close_delim}{body}", encoding="utf-8")
-        tmp_path.replace(index_md)  # Escrita atômica
-
-    return changed
+    return {
+        "slug": slug,
+        "produto_id": str(fm.get("produto_id") or "").strip() or None,
+        "title": str(fm.get("title") or slug.replace("-", " ").title()).strip(),
+        "price_cents": price_cents,
+        "cupom": str(fm.get("cupom") or "").strip(),
+        "store": stores[0] if stores else "",
+        "tags": tags,
+        "primary_url": primary_url,
+        "site_url": site_url,
+        "image_path": rel_img,
+    }
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Sincroniza preços de ofertas via APIs oficiais.")
-    parser.add_argument("--dry-run", action="store_true", help="Simula sem alterar arquivos.")
-    args = parser.parse_args()
+def main() -> int:
+    args = parse_args()
+    if args.limit is not None and args.limit < 0:
+        print("Erro: --limit não pode ser negativo.", file=sys.stderr)
+        return 1
+    if args.min_drop_percent < 0:
+        print("Erro: --min-drop-percent não pode ser negativo.", file=sys.stderr)
+        return 1
 
-    if not CONTENT_OFERTAS_DIR.is_dir():
-        sys.exit(0)
+    content_dir = Path(args.content_dir)
+    if not content_dir.is_dir():
+        print(f"Erro: diretório não encontrado: {content_dir}", file=sys.stderr)
+        return 1
 
-    updated = 0
-    for bundle in sorted(CONTENT_OFERTAS_DIR.iterdir()):
-        index_md = bundle / "index.md"
-        if bundle.is_dir() and index_md.is_file():
-            if sync_offer(index_md, dry_run=args.dry_run):
-                updated += 1
+    state_path = Path(args.state_file)
+    queue_path = Path(args.queue_file)
+    try:
+        base_url = extract_base_url(Path(args.config_file))
+        state = load_json_dict(state_path, {"version": 1, "offers": {}}, "offers")
+        queue = load_json_dict(queue_path, {"version": 1, "items": {}}, "items")
+    except RuntimeError as exc:
+        print(f"Erro: {exc}", file=sys.stderr)
+        return 1
 
-    print(f"Concluído: {updated} oferta(s) com preço alterado.")
+    state_offers: dict[str, Any] = state["offers"]
+    queue_items: dict[str, Any] = queue["items"]
+    processed = 0
+
+    for bundle in sorted(content_dir.iterdir()):
+        if args.limit is not None and processed >= args.limit:
+            break
+
+        offer = _load_offer(bundle, content_dir, base_url, args.slug)
+        if offer is None:
+            continue
+
+        slug = offer["slug"]
+        prev_slug, prev_state = find_state_entry(state_offers, slug, offer["produto_id"])
+        eligible, reason = should_prepare_social(
+            offer["price_cents"], prev_state, args.min_drop_percent
+        )
+        if not eligible:
+            continue
+
+        payload = build_social_payload(offer, reason)
+        if args.dry_run:
+            print(f"[DRY-RUN] slug={slug} motivo={reason}")
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+            print("-" * 40)
+            processed += 1
+            continue
+
+        already_alerted = bool(prev_state and prev_state.get("social_drop_alert_sent"))
+        is_drop = reason.startswith("queda_preco")
+
+        if prev_slug and prev_slug != slug:
+            queue_items.pop(prev_slug, None)
+            entry = state_offers.pop(prev_slug)
+        else:
+            entry = state_offers.get(slug) or {"produto_id": offer["produto_id"]}
+
+        entry["produto_id"] = offer["produto_id"]
+        entry["social_prepared_at"] = payload["prepared_at"]
+        entry["social_prepared_price_cents"] = offer["price_cents"]
+        entry["social_drop_alert_sent"] = already_alerted or is_drop
+        state_offers[slug] = entry
+        queue_items[slug] = payload
+        processed += 1
+
+    if not args.dry_run and processed > 0:
+        try:
+            atomic_write_json(queue_path, queue)
+            atomic_write_json(state_path, state)
+        except OSError as exc:
+            print(f"Erro ao gravar fila/estado social: {exc}", file=sys.stderr)
+            return 1
+
+    print(f"Concluído. Ofertas preparadas para redes sociais: {processed}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

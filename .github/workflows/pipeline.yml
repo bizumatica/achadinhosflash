@@ -10,8 +10,9 @@ on:
       - "scripts/**"
       - ".github/workflows/pipeline.yml"
   schedule:
-    # Roda a cada 3 horas para checar preços e distribuir ofertas pendentes
-    - cron: "0 */3 * * *"
+    # Roda de hora em hora (no minuto 10 para evitar pico do minuto 00);
+    # a janela diária (07h–21h BRT) e o espaçamento mínimo são controlados pelo postar-telegram.py.
+    - cron: "10 * * * *"
   workflow_dispatch:
 
 # Evita concorrência entre push manual e execução agendada
@@ -71,7 +72,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
-          python3 scripts/postar-telegram.py
+          python3 scripts/postar-telegram.py --start-hour 7 --end-hour 21 --min-interval-minutes 45 --limit 1
           python3 scripts/preparar-social.py
 
       - name: Persistir estado e preços atualizados
