@@ -2,19 +2,26 @@
 # ==============================================================================
 # SCRIPT: scripts/nova-oferta.sh
 # DESCRIÇÃO: Automação CLI do portal Achadinhos Flash para criação atômica de
-#            Leaf Bundles de ofertas (com taxonomia fechada, sanitização YAML,
-#            validação monetária e conversão WebP) e auditoria pré-deploy.
+#            Leaf Bundles de ofertas (modo interativo ou --batch-item) e
+#            auditoria pré-deploy (--check).
 #
 # FORMA DE USO:
 #   1) Criar nova oferta (interativo, gera rascunho draft: true para revisão):
 #      ./scripts/nova-oferta.sh
 #
-#   2) Auditar ofertas e taxonomias (executado no CI / validar-build.sh):
+#   2) Criar oferta via linha de comando (usado pelo scripts/importar-garimpo.py):
+#      ./scripts/nova-oferta.sh --batch-item --titulo "..." --loja "..." \
+#        --categoria "..." --tags "..." --preco-por "R$ 99,90" \
+#        --link "https://..." --imagem "https://..."
+#
+#   3) Auditar ofertas e taxonomias (executado no CI / validar-build.sh):
 #      ./scripts/nova-oferta.sh --check
 # ==============================================================================
 
 set -euo pipefail
-shopt -s inherit_errexit
+if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )); then
+  shopt -s inherit_errexit
+fi
 
 readonly BASE_DIR="content/ofertas"
 readonly MAX_IMAGE_BYTES=15728640 # Limite de 15 MB por imagem baixada
@@ -91,11 +98,11 @@ placeholder_phrases = [
 ]
 
 FRONTMATTER_RE = re.compile(r"\A---\s*\r?\n(.*?)\r?\n---(?:\r?\n|$)(.*)\Z", re.DOTALL)
-BRL_PRICE_RE = re.compile(r"^R\$\s*[1-9]\d{0,2}(?:\.\d{3})*,\d{2}$")
+BRL_PRICE_RE = re.compile(r"^R\$\s*(?:0|[1-9]\d{0,2}(?:\.\d{3})*),\d{2}$")
 ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$")
 AMAZON_ID_RE = re.compile(r"^[A-Z0-9]{9,10}$", re.IGNORECASE)
 GENERIC_ID_RE = re.compile(r"^[A-Za-z0-9._:-]+$")
-URL_RE = re.compile(r"^https?://[^/\s]+/.+")
+URL_RE = re.compile(r"^https?://[^/\s]+/\S+$")
 
 
 def clean_scalar(raw: str) -> str:
@@ -288,14 +295,6 @@ print(f"✅ Auditoria concluída: {published_count} oferta(s) publicada(s) valid
 PYEOF
 }
 
-if [[ "${1:-}" == "--check" ]]; then
-  run_audit
-  exit 0
-elif [[ -n "${1:-}" ]]; then
-  echo "❌ Argumento desconhecido: '$1'. Use apenas './scripts/nova-oferta.sh' ou './scripts/nova-oferta.sh --check'." >&2
-  exit 1
-fi
-
 # ------------------------------------------------------------------------------
 # FUNÇÕES AUXILIARES DE SANITIZAÇÃO E VALIDAÇÃO
 # ------------------------------------------------------------------------------
@@ -309,6 +308,8 @@ print(re.sub(r"[^a-zA-Z0-9]+", "-", text).strip("-").lower())
 
 trim() {
   local s="$1"
+  s="${s//$'\r'/}"
+  s="${s//$'\n'/ }"
   s="${s#"${s%%[![:space:]]*}"}"
   s="${s%"${s##*[![:space:]]}"}"
   printf '%s' "$s"
@@ -326,23 +327,124 @@ require_non_empty() {
 validate_brl_price() {
   local label="$1"
   local price="$2"
-  if [[ ! "$price" =~ ^R\$[[:space:]]*[1-9][0-9]{0,2}(\.[0-9]{3})*,[0-9]{2}$ ]]; then
-    echo "❌ '$label' inválido ('$price'). Use o formato brasileiro com centavos e valor maior que zero (ex: R$ 199,90)." >&2
+  if [[ ! "$price" =~ ^R\$[[:space:]]*(0|[1-9][0-9]{0,2}(\.[0-9]{3})*),([0-9]{2})$ ]]; then
+    echo "❌ '$label' inválido ('$price'). Use o formato brasileiro com centavos (ex: R$ 199,90)." >&2
+    exit 1
+  fi
+  local digits="${price//[^0-9]/}"
+  if (( 10#${digits:-0} <= 0 )); then
+    echo "❌ '$label' deve ser maior que zero ('$price')." >&2
     exit 1
   fi
 }
 
 price_to_cents_bash() {
   local digits="${1//[^0-9]/}"
-  printf '%d' "${digits:-0}"
+  printf '%d' "$((10#${digits:-0}))"
+}
+
+normalize_store() {
+  local key
+  key=$(python3 -c '
+import sys, unicodedata
+s = unicodedata.normalize("NFKD", sys.argv[1]).encode("ascii", "ignore").decode("ascii")
+print(s.strip().lower())
+' "$1")
+  case "$key" in
+    1|amazon*)                        printf 'Amazon' ;;
+    2|"mercado livre"|ml|mercadolivre) printf 'Mercado Livre' ;;
+    3|shopee*)                        printf 'Shopee' ;;
+    4|aliexpress*)                    printf 'AliExpress' ;;
+    5|magalu*|magazine*)              printf 'Magalu' ;;
+    6|awin*)                          printf 'Awin' ;;
+    *) return 1 ;;
+  esac
+}
+
+normalize_category() {
+  local key
+  key=$(python3 -c '
+import sys, unicodedata
+s = unicodedata.normalize("NFKD", sys.argv[1]).encode("ascii", "ignore").decode("ascii")
+print(s.strip().lower())
+' "$1")
+  case "$key" in
+    1|casa*)                  printf 'Casa e Cozinha' ;;
+    2|celular*|eletronic*)    printf 'Celulares e Eletrônicos' ;;
+    3|informatic*|gamer*)     printf 'Informática e Gamer' ;;
+    4|ferrament*|automotiv*)  printf 'Ferramentas e Automotivo' ;;
+    5|beleza*|cuidado*)       printf 'Beleza e Cuidados Pessoais' ;;
+    6|moda*|vest*)            printf 'Moda e Vestuário' ;;
+    7|esporte*|saude*)        printf 'Esporte e Saúde' ;;
+    8|papelaria*|livro*)      printf 'Papelaria e Livros' ;;
+    9|mercado*|alimentos*)    printf 'Mercado e Alimentos' ;;
+    *) return 1 ;;
+  esac
+}
+
+require_flag_arg() {
+  local flag="$1"
+  local remaining="$2"
+  if (( remaining < 2 )); then
+    echo "❌ A flag '$flag' exige um valor." >&2
+    exit 1
+  fi
 }
 
 # ------------------------------------------------------------------------------
-# FLUXO INTERATIVO DE CRIAÇÃO
+# PARSE DE MODOS CLI (--check | --batch-item | interativo)
 # ------------------------------------------------------------------------------
-echo "=== ⚡ Nova Oferta — Achadinhos Flash ==="
+BATCH_MODE=0
+DISABLE_SYNC=0
+TITULO_RAW=""
+LOJA_RAW=""
+CAT_RAW=""
+TAGS_RAW=""
+PRECO_DE_RAW=""
+PRECO_POR_RAW=""
+CUPOM_RAW=""
+LINK_RAW=""
+PROD_ID_RAW=""
+IMAGEM_RAW=""
 
-read -rp "1. Título do produto: " TITULO_RAW
+if [[ "${1:-}" == "--check" ]]; then
+  run_audit
+  exit 0
+elif [[ "${1:-}" == "--batch-item" ]]; then
+  BATCH_MODE=1
+  shift
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --titulo)     require_flag_arg "$1" $#; TITULO_RAW="$2"; shift 2 ;;
+      --loja)       require_flag_arg "$1" $#; LOJA_RAW="$2"; shift 2 ;;
+      --categoria)  require_flag_arg "$1" $#; CAT_RAW="$2"; shift 2 ;;
+      --tags)       require_flag_arg "$1" $#; TAGS_RAW="$2"; shift 2 ;;
+      --preco-de)   require_flag_arg "$1" $#; PRECO_DE_RAW="$2"; shift 2 ;;
+      --preco-por)  require_flag_arg "$1" $#; PRECO_POR_RAW="$2"; shift 2 ;;
+      --cupom)      require_flag_arg "$1" $#; CUPOM_RAW="$2"; shift 2 ;;
+      --link)       require_flag_arg "$1" $#; LINK_RAW="$2"; shift 2 ;;
+      --produto-id) require_flag_arg "$1" $#; PROD_ID_RAW="$2"; shift 2 ;;
+      --imagem)     require_flag_arg "$1" $#; IMAGEM_RAW="$2"; shift 2 ;;
+      --no-sync)    DISABLE_SYNC=1; shift ;;
+      *)
+        echo "❌ Flag desconhecida em --batch-item: '$1'." >&2
+        exit 1
+        ;;
+    esac
+  done
+elif [[ -n "${1:-}" ]]; then
+  echo "❌ Argumento desconhecido: '$1'. Use './scripts/nova-oferta.sh', '--check' ou '--batch-item'." >&2
+  exit 1
+fi
+
+# ------------------------------------------------------------------------------
+# FLUXO DE CRIAÇÃO (INTERATIVO OU BATCH ITEM)
+# ------------------------------------------------------------------------------
+if [[ "$BATCH_MODE" == "0" ]]; then
+  echo "=== ⚡ Nova Oferta — Achadinhos Flash ==="
+  read -rp "1. Título do produto: " TITULO_RAW
+fi
+
 TITULO=$(trim "$TITULO_RAW")
 require_non_empty "Título" "$TITULO"
 
@@ -358,64 +460,49 @@ if [[ -e "$DEST_DIR" ]]; then
   exit 1
 fi
 
-echo ""
-echo "Lojas oficiais:"
-echo "  1) Amazon"
-echo "  2) Mercado Livre"
-echo "  3) Shopee"
-echo "  4) AliExpress"
-echo "  5) Magalu"
-echo "  6) Awin"
-read -rp "2. Escolha a loja (1-6 ou nome): " LOJA_RAW
-LOJA_KEY=$(printf '%s' "$(trim "$LOJA_RAW")" | tr '[:upper:]' '[:lower:]')
-case "$LOJA_KEY" in
-  1|amazon*)                        LOJA="Amazon" ;;
-  2|"mercado livre"|ml|mercadolivre) LOJA="Mercado Livre" ;;
-  3|shopee*)                        LOJA="Shopee" ;;
-  4|aliexpress*)                    LOJA="AliExpress" ;;
-  5|magalu*|magazine*)              LOJA="Magalu" ;;
-  6|awin*)                          LOJA="Awin" ;;
-  *)
-    echo "❌ Loja inválida: '$LOJA_RAW'. Escolha entre as 6 lojas oficiais." >&2
-    exit 1
-    ;;
-esac
+if [[ "$BATCH_MODE" == "0" ]]; then
+  echo ""
+  echo "Lojas oficiais:"
+  echo "  1) Amazon"
+  echo "  2) Mercado Livre"
+  echo "  3) Shopee"
+  echo "  4) AliExpress"
+  echo "  5) Magalu"
+  echo "  6) Awin"
+  read -rp "2. Escolha a loja (1-6 ou nome): " LOJA_RAW
+fi
+LOJA=$(normalize_store "$LOJA_RAW") || {
+  echo "❌ Loja inválida: '$LOJA_RAW'. Escolha entre as 6 lojas oficiais." >&2
+  exit 1
+}
 
-echo ""
-echo "Categorias oficiais:"
-echo "  1) Casa e Cozinha"
-echo "  2) Celulares e Eletrônicos"
-echo "  3) Informática e Gamer"
-echo "  4) Ferramentas e Automotivo"
-echo "  5) Beleza e Cuidados Pessoais"
-echo "  6) Moda e Vestuário"
-echo "  7) Esporte e Saúde"
-echo "  8) Papelaria e Livros"
-echo "  9) Mercado e Alimentos"
-read -rp "3. Escolha a categoria (1-9): " CAT_RAW
-CAT_KEY=$(printf '%s' "$(trim "$CAT_RAW")" | tr '[:upper:]' '[:lower:]')
-case "$CAT_KEY" in
-  1|casa*)                  CATEGORIA="Casa e Cozinha" ;;
-  2|celular*|eletronic*)    CATEGORIA="Celulares e Eletrônicos" ;;
-  3|informatic*|gamer*)     CATEGORIA="Informática e Gamer" ;;
-  4|ferrament*|automotiv*)  CATEGORIA="Ferramentas e Automotivo" ;;
-  5|beleza*|cuidado*)       CATEGORIA="Beleza e Cuidados Pessoais" ;;
-  6|moda*|vest*)            CATEGORIA="Moda e Vestuário" ;;
-  7|esporte*|saude*)        CATEGORIA="Esporte e Saúde" ;;
-  8|papelaria*|livro*)      CATEGORIA="Papelaria e Livros" ;;
-  9|mercado*|alimentos*)    CATEGORIA="Mercado e Alimentos" ;;
-  *)
-    echo "❌ Categoria inválida: '$CAT_RAW'. Escolha um número de 1 a 9." >&2
-    exit 1
-    ;;
-esac
+if [[ "$BATCH_MODE" == "0" ]]; then
+  echo ""
+  echo "Categorias oficiais:"
+  echo "  1) Casa e Cozinha"
+  echo "  2) Celulares e Eletrônicos"
+  echo "  3) Informática e Gamer"
+  echo "  4) Ferramentas e Automotivo"
+  echo "  5) Beleza e Cuidados Pessoais"
+  echo "  6) Moda e Vestuário"
+  echo "  7) Esporte e Saúde"
+  echo "  8) Papelaria e Livros"
+  echo "  9) Mercado e Alimentos"
+  read -rp "3. Escolha a categoria (1-9 ou nome): " CAT_RAW
+fi
+CATEGORIA=$(normalize_category "$CAT_RAW") || {
+  echo "❌ Categoria inválida: '$CAT_RAW'. Escolha entre as 9 categorias oficiais." >&2
+  exit 1
+}
 
-echo ""
-echo "Exemplos de tags:"
-echo "  Produto  : tenis, smartphone, air-fryer, fone-bluetooth, smartwatch, ssd, monitor, cafeteira, parafusadeira, mochila"
-echo "  Uso      : corrida-e-treino, estilo-casual, dia-a-dia, home-office, setup-gamer, cozinha-pratica, casa-inteligente"
-echo "  Comercial: custo-beneficio, frete-gratis, cupom-ativo, menor-preco-historico, ate-50-reais, ate-100-reais"
-read -rp "4. Tags separadas por vírgula (2 a 4 tags): " TAGS_RAW
+if [[ "$BATCH_MODE" == "0" ]]; then
+  echo ""
+  echo "Exemplos de tags:"
+  echo "  Produto  : tenis, smartphone, air-fryer, fone-bluetooth, smartwatch, ssd, monitor, cafeteira, parafusadeira, mochila"
+  echo "  Uso      : corrida-e-treino, estilo-casual, dia-a-dia, home-office, setup-gamer, cozinha-pratica, casa-inteligente"
+  echo "  Comercial: custo-beneficio, frete-gratis, cupom-ativo, menor-preco-historico, ate-50-reais, ate-100-reais"
+  read -rp "4. Tags separadas por vírgula (2 a 4 tags): " TAGS_RAW
+fi
 
 TAGS_YAML=$(python3 -c '
 import sys, unicodedata, re
@@ -441,14 +528,18 @@ if not items:
 print(", ".join(f"\"{x}\"" for x in items))
 ' "$TAGS_RAW")
 
-echo ""
-read -rp "5. Preço De (opcional, ex: R$ 299,90): " PRECO_DE_RAW
+if [[ "$BATCH_MODE" == "0" ]]; then
+  echo ""
+  read -rp "5. Preço De (opcional, ex: R$ 299,90): " PRECO_DE_RAW
+fi
 PRECO_DE=$(trim "$PRECO_DE_RAW")
 if [[ -n "$PRECO_DE" ]]; then
   validate_brl_price "Preço De" "$PRECO_DE"
 fi
 
-read -rp "6. Preço Por (obrigatório, ex: R$ 199,90): " PRECO_POR_RAW
+if [[ "$BATCH_MODE" == "0" ]]; then
+  read -rp "6. Preço Por (obrigatório, ex: R$ 199,90): " PRECO_POR_RAW
+fi
 PRECO_POR=$(trim "$PRECO_POR_RAW")
 require_non_empty "Preço Por" "$PRECO_POR"
 validate_brl_price "Preço Por" "$PRECO_POR"
@@ -462,18 +553,24 @@ if [[ -n "$PRECO_DE" ]]; then
   fi
 fi
 
-read -rp "7. Cupom (opcional, Enter para pular): " CUPOM_RAW
+if [[ "$BATCH_MODE" == "0" ]]; then
+  read -rp "7. Cupom (opcional, Enter para pular): " CUPOM_RAW
+fi
 CUPOM=$(trim "$CUPOM_RAW")
 
-read -rp "8. Link de afiliado completo (https://...): " LINK_RAW
+if [[ "$BATCH_MODE" == "0" ]]; then
+  read -rp "8. Link de afiliado completo (https://...): " LINK_RAW
+fi
 LINK=$(trim "$LINK_RAW")
 require_non_empty "Link de afiliado" "$LINK"
-if [[ ! "$LINK" =~ ^https?://[^/[:space:]]+/.+ ]]; then
-  echo "❌ O link de afiliado deve ser uma URL completa com caminho/parâmetros (não apenas a home da loja)." >&2
+if [[ ! "$LINK" =~ ^https?://[^/[:space:]]+/[^[:space:]]+$ ]]; then
+  echo "❌ O link de afiliado deve ser uma URL válida sem espaços e com caminho/parâmetros." >&2
   exit 1
 fi
 
-read -rp "9. ID do produto na loja para API opcional (ex: ASIN Amazon, Enter para pular): " PROD_ID_RAW
+if [[ "$BATCH_MODE" == "0" ]]; then
+  read -rp "9. ID do produto na loja para API opcional (ex: ASIN Amazon, Enter para pular): " PROD_ID_RAW
+fi
 PROD_ID=$(trim "$PROD_ID_RAW")
 SYNC_PRECO="false"
 if [[ -n "$PROD_ID" ]]; then
@@ -488,17 +585,24 @@ if [[ -n "$PROD_ID" ]]; then
       exit 1
     fi
   fi
-  SYNC_PRECO="true"
+  if [[ "$DISABLE_SYNC" == "0" ]]; then
+    SYNC_PRECO="true"
+  fi
 fi
 
-read -rp "10. URL da imagem ou caminho local: " IMAGEM_RAW
+if [[ "$BATCH_MODE" == "0" ]]; then
+  read -rp "10. URL da imagem ou caminho local: " IMAGEM_RAW
+fi
 IMAGEM_SRC=$(trim "$IMAGEM_RAW")
 require_non_empty "Imagem" "$IMAGEM_SRC"
 
 TEMP_DIR=$(mktemp -d)
 RAW_IMG="$TEMP_DIR/raw_image"
 
-echo "==> Processando e validando imagem..."
+if [[ "$BATCH_MODE" == "0" ]]; then
+  echo "==> Processando e validando imagem..."
+fi
+
 if [[ "$IMAGEM_SRC" =~ ^https?://[^/[:space:]]+ ]]; then
   curl -fsSL \
     --proto '=http,https' \
@@ -507,6 +611,7 @@ if [[ "$IMAGEM_SRC" =~ ^https?://[^/[:space:]]+ ]]; then
     --connect-timeout 10 \
     --max-time 25 \
     --max-filesize "$MAX_IMAGE_BYTES" \
+    -H "Accept: image/avif,image/webp,image/apng,image/*,*/*;q=0.8" \
     -A "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" \
     "$IMAGEM_SRC" -o "$RAW_IMG"
 else
@@ -515,6 +620,11 @@ else
     exit 1
   fi
   cp "$IMAGEM_SRC" "$RAW_IMG"
+fi
+
+if [[ ! -s "$RAW_IMG" ]]; then
+  echo "❌ Arquivo de imagem vazio." >&2
+  exit 1
 fi
 
 MIME_TYPE=$(file --mime-type -b "$RAW_IMG")
@@ -548,7 +658,6 @@ fi
 
 ISO_DATE=$(date -Iseconds)
 
-# Serializa o front matter em uma única chamada Python segura contra quebra YAML
 python3 - "$TEMP_DIR/index.md" "$TITULO" "$ISO_DATE" "$LOJA" "$CATEGORIA" \
   "$TAGS_YAML" "$PRECO_DE" "$PRECO_POR" "$CUPOM" "$LINK" "$PROD_ID" "$SYNC_PRECO" <<'PYEOF'
 import sys
@@ -612,11 +721,15 @@ mkdir -p "$BASE_DIR"
 mv "$TEMP_DIR" "$DEST_DIR"
 TEMP_DIR=""
 
-echo ""
-echo "✅ Rascunho criado com sucesso em: $DEST_DIR/"
-echo "   Categoria: $CATEGORIA | Loja: $LOJA | Tags: [$TAGS_YAML]"
-if [[ -n "$PROD_ID" ]]; then
-  echo "   ID API: $PROD_ID (sync_preco: true)"
+if [[ "$BATCH_MODE" == "1" ]]; then
+  echo "$DEST_DIR/ ($LOJA | $CATEGORIA | $PRECO_POR)"
+else
+  echo ""
+  echo "✅ Rascunho criado com sucesso em: $DEST_DIR/"
+  echo "   Categoria: $CATEGORIA | Loja: $LOJA | Tags: [$TAGS_YAML]"
+  if [[ -n "$PROD_ID" ]]; then
+    echo "   ID API: $PROD_ID (sync_preco: $SYNC_PRECO)"
+  fi
+  echo "👉 Próximo passo: edite '$DEST_DIR/index.md', mude 'draft: false' e rode './scripts/validar-build.sh --strict --clean'."
+  ls -lh "$DEST_DIR"
 fi
-echo "👉 Próximo passo: edite '$DEST_DIR/index.md', mude 'draft: false' e rode './scripts/validar-build.sh --strict --clean'."
-ls -lh "$DEST_DIR"

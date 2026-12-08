@@ -30,6 +30,7 @@ temp/
 *.swo
 *~
 *.log
+titulos.txt
 
 # ==========================================
 # GO MODULES & BINÁRIOS (HUGO MODULES)
