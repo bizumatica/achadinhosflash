@@ -17,7 +17,7 @@
 #   - .env na raiz do projeto com GEMINI_API_KEY e GEMINI_MODEL (opcional se já no ambiente)
 #
 # FORMA DE USO:
-#   ./scripts/processar-lote.sh                          # Usa data/garimpo.csv
+#   ./scripts/processar-lote.sh                          # Usa garimpo/garimpo.csv
 #   ./scripts/processar-lote.sh --csv data/lote2.csv     # Usa um CSV específico
 #   ./scripts/processar-lote.sh --dry-run                # Simula sem criar/alterar arquivos
 #   ./scripts/processar-lote.sh --skip-ai                # Cria bundles sem chamar o Gemini
@@ -34,7 +34,7 @@ ROOT_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd -P)"
 cd "$ROOT_DIR"
 
 # Defaults
-CSV_FILE="data/garimpo.csv"
+CSV_FILE="garimpo/garimpo.csv"
 DRY_RUN=0
 SKIP_AI=0
 SKIP_BUILD=0

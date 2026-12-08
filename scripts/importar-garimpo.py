@@ -9,7 +9,7 @@ delegação atômica ao scripts/nova-oferta.sh --batch-item.
 Uso:
   python3 scripts/importar-garimpo.py --init-csv
   python3 scripts/importar-garimpo.py --dry-run
-  python3 scripts/importar-garimpo.py --csv data/garimpo.csv
+  python3 scripts/importar-garimpo.py --csv garimpo/garimpo.csv
   python3 scripts/importar-garimpo.py --clean-imported
   python3 scripts/importar-garimpo.py --no-seo-ai --limit 10
 """
@@ -570,7 +570,7 @@ def validate_row_preflight(
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Importa ofertas em lote a partir de um CSV.")
-    parser.add_argument("--csv", default="data/garimpo.csv", help="Caminho do CSV de garimpo.")
+    parser.add_argument("--csv", default="garimpo/garimpo.csv", help="Caminho do CSV de garimpo.")
     parser.add_argument("--init-csv", action="store_true", help="Cria o CSV modelo com cabeçalho.")
     parser.add_argument("--force", action="store_true", help="Sobrescreve CSV existente no --init-csv.")
     parser.add_argument("--limit", type=int, default=None, help="Limite máximo de importações na rodada.")
