@@ -2,7 +2,7 @@
 title: "Relógio Inteligente Smartwatch Alexa Chamadas NOVANTE Masculino Feminino Esportivo IP68 Bluetooth Notificações Instantâneas Tela Hd 1.83 300mAh 10Dias Monitor Cardíaco Spo2 Sono Ecg Pagamento Offline"
 date: 2026-12-09T15:37:36-03:00
 lastmod: 2026-12-09T15:37:36-03:00
-draft: true
+draft: false
 description: "Oferta verificada na Mercado Livre: Relógio Inteligente Smartwatch Alexa Chamadas NOVANTE Masculino Feminino Esportivo IP68 Bluetooth Notificações Instantâneas Tela Hd 1.83 300mAh 10Dias Monitor Cardíaco Spo2 Sono Ecg Pagamento Offline. Confira condições de pagamento, avaliação rápida e link oficial."
 categories: ["Celulares e Eletrônicos"]
 stores: ["Mercado Livre"]

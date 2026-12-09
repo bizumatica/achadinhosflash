@@ -2,7 +2,7 @@
 title: "Tênis New Balance Tenis New Balance Fresh Foam Arishiv4 Masculino masculino"
 date: 2026-12-09T16:18:45-03:00
 lastmod: 2026-12-09T16:18:45-03:00
-draft: true
+draft: false
 description: "Oferta verificada na Amazon: Tênis New Balance Tenis New Balance Fresh Foam Arishiv4 Masculino masculino. Confira condições de pagamento, avaliação rápida e link oficial."
 categories: ["Esporte e Saúde"]
 stores: ["Amazon"]

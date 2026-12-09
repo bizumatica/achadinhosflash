@@ -2,7 +2,7 @@
 title: "Kit Chave De Fenda Philips Elétrica De Precisão Sem Fio 68 Em 1 Portátil Mini Parafusadeira Bateria Recarregável Ferramentas Profissionais Para Reparo Celular Notebook Óculos Marca Mackie Ferramentas"
 date: 2026-12-09T15:37:35-03:00
 lastmod: 2026-12-09T15:37:35-03:00
-draft: true
+draft: false
 description: "Oferta verificada na Mercado Livre: Kit Chave De Fenda Philips Elétrica De Precisão Sem Fio 68 Em 1 Portátil Mini Parafusadeira Bateria Recarregável Ferramentas Profissionais Para Reparo Celular Notebook Óculos Marca Mackie Ferramentas. Confira condições de pagamento, avaliação rápida e link oficial."
 categories: ["Ferramentas e Automotivo"]
 stores: ["Mercado Livre"]

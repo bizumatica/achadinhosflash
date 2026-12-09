@@ -2,7 +2,7 @@
 title: "Sallve Super Pró-colágeno 10% Peptídeos 30ml"
 date: 2026-12-09T16:18:46-03:00
 lastmod: 2026-12-09T16:18:46-03:00
-draft: true
+draft: false
 description: "Oferta verificada na Amazon: Sallve Super Pró-colágeno 10% Peptídeos 30ml. Confira condições de pagamento, avaliação rápida e link oficial."
 categories: ["Beleza e Cuidados Pessoais"]
 stores: ["Amazon"]

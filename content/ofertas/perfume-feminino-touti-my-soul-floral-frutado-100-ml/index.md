@@ -2,7 +2,7 @@
 title: "Perfume Feminino Touti My Soul Floral Frutado 100 ml"
 date: 2026-12-09T15:37:35-03:00
 lastmod: 2026-12-09T15:37:35-03:00
-draft: true
+draft: false
 description: "Oferta verificada na Mercado Livre: Perfume Feminino Touti My Soul Floral Frutado 100 ml. Confira condições de pagamento, avaliação rápida e link oficial."
 categories: ["Beleza e Cuidados Pessoais"]
 stores: ["Mercado Livre"]

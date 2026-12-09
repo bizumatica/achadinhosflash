@@ -2,7 +2,7 @@
 title: "Kit 5 Cuecas Masculinas Dry Fit Lisas Variadas Microfibra"
 date: 2026-12-09T15:37:32-03:00
 lastmod: 2026-12-09T15:37:32-03:00
-draft: true
+draft: false
 description: "Oferta verificada na Mercado Livre: Kit 5 Cuecas Masculinas Dry Fit Lisas Variadas Microfibra. Confira condições de pagamento, avaliação rápida e link oficial."
 categories: ["Moda e Vestuário"]
 stores: ["Mercado Livre"]

@@ -2,7 +2,7 @@
 title: "Ventilador de Mesa 40cm Super Power Mondial Preto - VSP-40-B"
 date: 2026-12-09T15:37:31-03:00
 lastmod: 2026-12-09T15:37:31-03:00
-draft: true
+draft: false
 description: "Oferta verificada na Mercado Livre: Ventilador de Mesa 40cm Super Power Mondial Preto - VSP-40-B. Confira condições de pagamento, avaliação rápida e link oficial."
 categories: ["Casa e Cozinha"]
 stores: ["Mercado Livre"]

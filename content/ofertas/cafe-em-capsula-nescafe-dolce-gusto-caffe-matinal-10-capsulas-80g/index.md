@@ -2,7 +2,7 @@
 title: "Café em Cápsula NESCAFÉ DOLCE GUSTO Caffe Matinal 10 Cápsulas 80g"
 date: 2026-12-09T16:18:44-03:00
 lastmod: 2026-12-09T16:18:44-03:00
-draft: true
+draft: false
 description: "Oferta verificada na Amazon: Café em Cápsula NESCAFÉ DOLCE GUSTO Caffe Matinal 10 Cápsulas 80g. Confira condições de pagamento, avaliação rápida e link oficial."
 categories: ["Mercado e Alimentos"]
 stores: ["Amazon"]

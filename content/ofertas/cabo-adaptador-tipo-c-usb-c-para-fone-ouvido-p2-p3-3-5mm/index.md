@@ -2,7 +2,7 @@
 title: "Cabo Adaptador Tipo C Usb-c Para Fone Ouvido P2 P3 3.5mm"
 date: 2026-12-09T15:37:34-03:00
 lastmod: 2026-12-09T15:37:34-03:00
-draft: true
+draft: false
 description: "Oferta verificada na Mercado Livre: Cabo Adaptador Tipo C Usb-c Para Fone Ouvido P2 P3 3.5mm. Confira condições de pagamento, avaliação rápida e link oficial."
 categories: ["Celulares e Eletrônicos"]
 stores: ["Mercado Livre"]
