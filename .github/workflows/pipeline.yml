@@ -37,6 +37,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           submodules: recursive
+          fetch-depth: 0
 
       - name: Cache do binário Hugo Extended
         id: cache-hugo
@@ -75,6 +76,58 @@ jobs:
           python3 scripts/postar-telegram.py --start-hour 7 --end-hour 21 --min-interval-minutes 45 --limit 1
           python3 scripts/preparar-social.py
 
+      - name: Instalar ffmpeg para vídeos sociais (com fallback)
+        if: ${{ secrets.TIKTOK_ACCESS_TOKEN != '' }}
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            for tentativa in 1 2 3; do
+              if sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg; then
+                break
+              fi
+              echo "⚠️ Tentativa $tentativa de instalar ffmpeg falhou; aguardando..." >&2
+              sleep 5
+            done
+          fi
+          command -v ffmpeg >/dev/null 2>&1 || {
+            echo "❌ ffmpeg indisponível após tentativas; abortando geração de vídeo TikTok." >&2
+            exit 1
+          }
+
+      - name: Publicar nas redes sociais (Pinterest e TikTok)
+        continue-on-error: true
+        env:
+          PINTEREST_ACCESS_TOKEN: ${{ secrets.PINTEREST_ACCESS_TOKEN }}
+          PINTEREST_BOARD_ID: ${{ secrets.PINTEREST_BOARD_ID }}
+          TIKTOK_ACCESS_TOKEN: ${{ secrets.TIKTOK_ACCESS_TOKEN }}
+          TIKTOK_POST_MODE: "inbox"
+        run: |
+          set +e
+          SOCIAL_ERR=0
+
+          if [[ -f "scripts/postar-pinterest.py" ]]; then
+            python3 scripts/postar-pinterest.py --start-hour 7 --end-hour 21 --min-interval-minutes 45 --limit 1
+            rc=$?
+            if [[ $rc -ne 0 ]]; then
+              echo "⚠️ Falha ao publicar no Pinterest (código $rc), mantendo restante do fluxo." >&2
+              SOCIAL_ERR=1
+            fi
+          else
+            echo "[INFO] scripts/postar-pinterest.py não encontrado; pulando Pinterest."
+          fi
+
+          if [[ -f "scripts/postar-tiktok.py" ]]; then
+            python3 scripts/postar-tiktok.py --start-hour 8 --end-hour 21 --min-interval-minutes 120 --limit 1
+            rc=$?
+            if [[ $rc -ne 0 ]]; then
+              echo "⚠️ Falha ao publicar no TikTok (código $rc), mantendo restante do fluxo." >&2
+              SOCIAL_ERR=1
+            fi
+          else
+            echo "[INFO] scripts/postar-tiktok.py não encontrado; pulando TikTok."
+          fi
+
+          exit "$SOCIAL_ERR"
+
       - name: Persistir estado e preços atualizados
         run: |
           git config user.name "github-actions[bot]"
@@ -82,6 +135,12 @@ jobs:
           git add content/ofertas data/publicacoes-estado.json data/social-queue.json
           if ! git diff --staged --quiet; then
             git commit -m "chore: atualiza precos e estado de publicacoes [skip ci]"
-            git pull --rebase origin "${GITHUB_REF_NAME}"
-            git push origin "${GITHUB_REF_NAME}"
+            for tentativa in 1 2 3; do
+              if git pull --rebase origin "${GITHUB_REF_NAME}" && git push origin "${GITHUB_REF_NAME}"; then
+                break
+              fi
+              echo "⚠️ Conflito/falha no push (tentativa $tentativa); tentando novamente..." >&2
+              git rebase --abort >/dev/null 2>&1 || true
+              sleep 3
+            done
           fi

@@ -611,7 +611,7 @@ if [[ "$IMAGEM_SRC" =~ ^https?://[^/[:space:]]+ ]]; then
     --connect-timeout 10 \
     --max-time 25 \
     --max-filesize "$MAX_IMAGE_BYTES" \
-    -H "Accept: image/avif,image/webp,image/apng,image/*,*/*;q=0.8" \
+    -H "Accept: image/webp,image/jpeg,image/png,*/*;q=0.8" \
     -A "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" \
     "$IMAGEM_SRC" -o "$RAW_IMG"
 else
@@ -633,8 +633,9 @@ case "$MIME_TYPE" in
   image/jpeg) EXT="jpg" ;;
   image/png)  EXT="png" ;;
   image/webp) EXT="webp" ;;
+  image/avif) EXT="avif" ;;
   *)
-    echo "❌ Arquivo inválido ou bloqueado pelo servidor (MIME detectado: $MIME_TYPE). Use JPG, PNG ou WebP." >&2
+    echo "❌ Arquivo inválido ou bloqueado pelo servidor (MIME detectado: $MIME_TYPE). Use JPG, PNG, WebP ou AVIF." >&2
     exit 1
     ;;
 esac
@@ -642,16 +643,43 @@ esac
 FINAL_IMG="$TEMP_DIR/feature.$EXT"
 mv "$RAW_IMG" "$FINAL_IMG"
 
-if [[ "$EXT" != "webp" ]]; then
+if [[ "$EXT" == "avif" ]]; then
+  WEBP_OUT="$TEMP_DIR/feature.webp"
+  CONVERTED=0
+
+  if command -v magick >/dev/null 2>&1; then
+    if magick "$FINAL_IMG" -quality 85 "$WEBP_OUT" >/dev/null 2>&1 && [[ -s "$WEBP_OUT" ]]; then
+      CONVERTED=1
+    fi
+  fi
+
+  if (( CONVERTED == 0 )) && command -v ffmpeg >/dev/null 2>&1; then
+    if ffmpeg -y -loglevel error -i "$FINAL_IMG" -q:v 85 "$WEBP_OUT" >/dev/null 2>&1 && [[ -s "$WEBP_OUT" ]]; then
+      CONVERTED=1
+    fi
+  fi
+
+  if (( CONVERTED == 0 )); then
+    echo "❌ Imagem AVIF recebida, mas não foi possível converter para WebP (instale 'imagemagick' ou 'ffmpeg')." >&2
+    exit 1
+  fi
+
+  rm -f "$FINAL_IMG"
+  FINAL_IMG="$WEBP_OUT"
+  EXT="webp"
+elif [[ "$EXT" != "webp" ]]; then
+  WEBP_OUT="$TEMP_DIR/feature.webp"
   if command -v cwebp >/dev/null 2>&1; then
-    if cwebp -q 85 "$FINAL_IMG" -o "$TEMP_DIR/feature.webp" >/dev/null 2>&1; then
+    if cwebp -q 85 "$FINAL_IMG" -o "$WEBP_OUT" >/dev/null 2>&1 && [[ -s "$WEBP_OUT" ]]; then
       rm -f "$FINAL_IMG"
-      FINAL_IMG="$TEMP_DIR/feature.webp"
+      FINAL_IMG="$WEBP_OUT"
+      EXT="webp"
     fi
   elif command -v magick >/dev/null 2>&1; then
-    if magick "$FINAL_IMG" -quality 85 "$TEMP_DIR/feature.webp" >/dev/null 2>&1; then
+    if magick "$FINAL_IMG" -quality 85 "$WEBP_OUT" >/dev/null 2>&1 && [[ -s "$WEBP_OUT" ]]; then
       rm -f "$FINAL_IMG"
-      FINAL_IMG="$TEMP_DIR/feature.webp"
+      FINAL_IMG="$WEBP_OUT"
+      EXT="webp"
     fi
   fi
 fi

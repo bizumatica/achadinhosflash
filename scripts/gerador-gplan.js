@@ -1,29 +1,6 @@
 /**
  * =============================================================================
- * Gerador e Configurador da Planilha "Achadinhos Flash - Garimpo" (v2)
- *
- * O QUE FAZ:
- *   1. Cria ou atualiza a planilha (funciona tanto via Extensões > Apps Script
- *      quanto como projeto standalone no script.google.com).
- *   2. Configura a aba "taxonomia" com as lojas e categorias exatas aceitas
- *      pelo scripts/importar-garimpo.py.
- *   3. Configura a aba "garimpo" com o cabeçalho exato, listas suspensas
- *      (Data Validation), formatação segura para exportação CSV, linha de
- *      exemplo e alertas visuais (Formatação Condicional) para:
- *        - preco_de menor ou igual a preco_por
- *        - link_afiliado sem http:// ou https://
- *        - produto_id duplicado na própria planilha
- *   4. Preserva ofertas já cadastradas caso você rode o setup novamente.
- *   5. Adiciona o menu "⚡ Achadinhos Flash" na barra do Google Planilhas.
- *
- * COMO USAR:
- *   1. Abra uma planilha no Google Planilhas > Extensões > Apps Script.
- *   2. Cole este código inteiro, salve e clique em "Executar" na função
- *      `configurarPlanilhaGarimpo`.
- *   3. Autorize as permissões solicitadas na primeira execução.
- *   4. Preencha a aba "garimpo" e exporte via:
- *      Arquivo > Fazer download > Valores separados por vírgula (.csv)
- *      salve em: data/garimpo.csv
+ * Gerador e Configurador da Planilha "Achadinhos Flash - Garimpo" (v3)
  * =============================================================================
  */
 
@@ -62,6 +39,34 @@ const CONFIG = {
     "Papelaria e Livros",
     "Mercado e Alimentos",
   ],
+  TAGS: [
+    // Produto
+    "tenis",
+    "smartphone",
+    "air-fryer",
+    "fone-bluetooth",
+    "smartwatch",
+    "ssd",
+    "monitor",
+    "cafeteira",
+    "parafusadeira",
+    "mochila",
+    // Uso
+    "corrida-e-treino",
+    "estilo-casual",
+    "dia-a-dia",
+    "home-office",
+    "setup-gamer",
+    "cozinha-pratica",
+    "casa-inteligente",
+    // Comercial
+    "custo-beneficio",
+    "frete-gratis",
+    "cupom-ativo",
+    "menor-preco-historico",
+    "ate-50-reais",
+    "ate-100-reais",
+  ],
 };
 
 function onOpen() {
@@ -77,7 +82,6 @@ function configurarPlanilhaGarimpo() {
   let ss = SpreadsheetApp.getActiveSpreadsheet();
   let createdNewFile = false;
 
-  // Suporta execução standalone fora de uma planilha aberta
   if (!ss) {
     ss = SpreadsheetApp.create("Achadinhos Flash - Garimpo");
     createdNewFile = true;
@@ -88,7 +92,6 @@ function configurarPlanilhaGarimpo() {
   const taxSheet = setupTaxonomiaSheet_(ss);
   const garimpoSheet = setupGarimpoSheet_(ss, taxSheet);
 
-  // Remove a aba padrão "Página1" / "Sheet1" se estiver vazia e houver outras abas
   removeDefaultEmptySheet_(ss);
   ss.setActiveSheet(garimpoSheet);
 
@@ -96,8 +99,8 @@ function configurarPlanilhaGarimpo() {
     Logger.log("Planilha criada com sucesso! URL: " + ss.getUrl());
   } else {
     SpreadsheetApp.getUi().alert(
-      "Planilha 'Achadinhos Flash' configurada com sucesso!\n\n" +
-      "Abas prontas: 'garimpo' e 'taxonomia'.\n" +
+      "Planilha 'Achadinhos Flash' atualizada com sucesso!\n\n" +
+      "Abas sincronizadas: 'garimpo' e 'taxonomia' (incluindo sugestões de tags).\n" +
       "Para exportar: Arquivo > Fazer download > Valores separados por vírgula (.csv)."
     );
   }
@@ -111,20 +114,22 @@ function setupTaxonomiaSheet_(ss) {
   sheet.clearContents();
   sheet.clearFormats();
 
-  sheet.getRange("A1:B1").setValues([["lojas_validas", "categorias_validas"]]);
-  sheet.getRange("A1:B1")
+  sheet.getRange("A1:C1").setValues([["lojas_validas", "categorias_validas", "tags_sugeridas"]]);
+  sheet.getRange("A1:C1")
     .setFontWeight("bold")
     .setBackground("#1f2937")
     .setFontColor("#ffffff");
 
   const lojasMatrix = CONFIG.LOJAS.map((item) => [item]);
   const catMatrix = CONFIG.CATEGORIAS.map((item) => [item]);
+  const tagsMatrix = CONFIG.TAGS.map((item) => [item]);
 
   sheet.getRange(2, 1, lojasMatrix.length, 1).setValues(lojasMatrix);
   sheet.getRange(2, 2, catMatrix.length, 1).setValues(catMatrix);
+  sheet.getRange(2, 3, tagsMatrix.length, 1).setValues(tagsMatrix);
 
   sheet.setFrozenRows(1);
-  sheet.autoResizeColumns(1, 2);
+  sheet.autoResizeColumns(1, 3);
   return sheet;
 }
 
@@ -135,7 +140,6 @@ function setupGarimpoSheet_(ss, taxSheet) {
     sheet = ss.insertSheet(CONFIG.SHEET_GARIMPO, 0);
   }
 
-  // Cabeçalho sempre sincronizado sem apagar linhas já cadastradas
   const headerRange = sheet.getRange(1, 1, 1, CONFIG.HEADERS.length);
   headerRange.setValues([CONFIG.HEADERS]);
   headerRange
@@ -144,7 +148,6 @@ function setupGarimpoSheet_(ss, taxSheet) {
     .setFontColor("#ffffff")
     .setHorizontalAlignment("center");
 
-  // Garante linhas suficientes para o lote
   if (sheet.getMaxRows() < CONFIG.MAX_ROWS) {
     sheet.insertRowsAfter(sheet.getMaxRows(), CONFIG.MAX_ROWS - sheet.getMaxRows());
   }
@@ -152,13 +155,14 @@ function setupGarimpoSheet_(ss, taxSheet) {
   const lastRow = CONFIG.MAX_ROWS;
 
   // Formatação de tipos para evitar corrupção na exportação CSV
-  sheet.getRange(2, 1, lastRow - 1, 4).setNumberFormat("@");      // titulo, loja, categoria, tags
+  sheet.getRange(2, 1, lastRow - 1, 4).setNumberFormat("@");              // titulo, loja, categoria, tags
   sheet.getRange(2, 5, lastRow - 1, 2).setNumberFormat('"R$" #,##0.00'); // preco_de, preco_por
-  sheet.getRange(2, 7, lastRow - 1, 4).setNumberFormat("@");      // cupom, link, produto_id, imagem
+  sheet.getRange(2, 7, lastRow - 1, 4).setNumberFormat("@");              // cupom, link, produto_id, imagem
 
-  // Validação suspensa (taxonomia fechada)
+  // Validação suspensa fechada para Loja e Categoria
   const lojaRange = taxSheet.getRange(2, 1, CONFIG.LOJAS.length, 1);
   const catRange = taxSheet.getRange(2, 2, CONFIG.CATEGORIAS.length, 1);
+  const tagsRange = taxSheet.getRange(2, 3, CONFIG.TAGS.length, 1);
 
   const ruleLoja = SpreadsheetApp.newDataValidation()
     .requireValueInRange(lojaRange, true)
@@ -172,18 +176,23 @@ function setupGarimpoSheet_(ss, taxSheet) {
     .setHelpText("Selecione uma categoria válida da aba 'taxonomia'.")
     .build();
 
+  // Validação suspensa aberta para Tags (sugere da lista, mas permite digitar 2 a 4 tags ou novas)
+  const ruleTags = SpreadsheetApp.newDataValidation()
+    .requireValueInRange(tagsRange, true)
+    .setAllowInvalid(true)
+    .setHelpText("Escolha da lista ou digite 2 a 4 tags separadas por vírgula (ex: fone-bluetooth, dia-a-dia, custo-beneficio).")
+    .build();
+
   sheet.getRange(2, 2, lastRow - 1, 1).setDataValidation(ruleLoja);
   sheet.getRange(2, 3, lastRow - 1, 1).setDataValidation(ruleCat);
+  sheet.getRange(2, 4, lastRow - 1, 1).setDataValidation(ruleTags);
 
-  // Regras de formatação condicional para detectar erros antes de exportar
   applyConditionalFormatting_(sheet, lastRow);
 
-  // Congela cabeçalho e ajusta larguras
   sheet.setFrozenRows(1);
-  const widths = [360, 140, 210, 180, 110, 110, 110, 260, 130, 260];
+  const widths = [360, 140, 210, 230, 110, 110, 110, 260, 130, 260];
   widths.forEach((w, idx) => sheet.setColumnWidth(idx + 1, w));
 
-  // Se for aba recém-criada e vazia, insere 2 linhas de exemplo
   if (isNew && sheet.getLastRow() <= 1) {
     populateSampleRows_(sheet);
   }
@@ -194,7 +203,6 @@ function setupGarimpoSheet_(ss, taxSheet) {
 function applyConditionalFormatting_(sheet, lastRow) {
   const rules = [];
 
-  // 1. Alerta vermelho se preco_de (E) estiver preenchido e for <= preco_por (F)
   const precoRange = sheet.getRange(2, 5, lastRow - 1, 2);
   rules.push(
     SpreadsheetApp.newConditionalFormatRule()
@@ -205,7 +213,6 @@ function applyConditionalFormatting_(sheet, lastRow) {
       .build()
   );
 
-  // 2. Alerta vermelho se link_afiliado (H) estiver preenchido e não começar com http(s)://
   const linkRange = sheet.getRange(2, 8, lastRow - 1, 1);
   rules.push(
     SpreadsheetApp.newConditionalFormatRule()
@@ -216,7 +223,6 @@ function applyConditionalFormatting_(sheet, lastRow) {
       .build()
   );
 
-  // 3. Alerta amarelo se produto_id (I) estiver duplicado na planilha
   const idRange = sheet.getRange(2, 9, lastRow - 1, 1);
   rules.push(
     SpreadsheetApp.newConditionalFormatRule()
@@ -236,7 +242,7 @@ function populateSampleRows_(sheet) {
       "Fone de Ouvido Sem Fio TWS Philips TAT1109BK/00 Bluetooth",
       "Amazon",
       "Celulares e Eletrônicos",
-      "fone-sem-fio, tws, bluetooth",
+      "fone-bluetooth, dia-a-dia, custo-beneficio",
       199.90,
       129.90,
       "",
@@ -248,7 +254,7 @@ function populateSampleRows_(sheet) {
       "Kit 12 Utensílios Cozinha Silicone Aristus Resistente 220°C",
       "Mercado Livre",
       "Casa e Cozinha",
-      "cozinha, silicone, kit",
+      "cozinha-pratica, custo-beneficio, ate-50-reais",
       45.97,
       38.99,
       "",
@@ -270,7 +276,7 @@ function inserirExemplos() {
       "Fone de Ouvido Sem Fio TWS Philips TAT1109BK/00 Bluetooth",
       "Amazon",
       "Celulares e Eletrônicos",
-      "fone-sem-fio, tws, bluetooth",
+      "fone-bluetooth, dia-a-dia, custo-beneficio",
       199.90,
       129.90,
       "",

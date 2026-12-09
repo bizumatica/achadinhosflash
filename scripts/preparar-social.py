@@ -258,7 +258,7 @@ def build_social_payload(offer: dict[str, Any], reason: str) -> dict[str, Any]:
                 f"{prefix}{title} por {price}{store_tag}.{cupom_line}\n"
                 f"{disclaimer}\n{hashtags}"
             )[:PINTEREST_DESC_LIMIT],
-            "link": offer["primary_url"],
+            "link": offer["site_url"],
         },
         "instagram": {
             "caption": (
