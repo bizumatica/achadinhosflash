@@ -16,18 +16,18 @@ produto_id: "THZXZL-LGZP"
 sync_preco: true
 ---
 
+
 {{< lead >}}
-Resumo editorial em 1 ou 2 frases diretas: destaque o principal benefício deste produto e por que o valor atual representa uma boa oportunidade frente à média de mercado.
+Garanta mais vento e frescor nos dias quentes com o Ventilador de Mesa Mondial de 40cm, oferecendo excelente desempenho pelo preço de R$ 149,90.
 {{< /lead >}}
 
 {{< ficha-oferta >}}
 
 ### Por que vale o garimpo?
 
-- **Custo-benefício:** Explique em 1 linha o diferencial técnico ou de preço frente aos concorrentes diretos.
-- **Condições de compra:** Informe se há frete grátis, entrega rápida (Prime / Full / Envio Nacional) ou parcelamento sem juros.
-- **Ponto de atenção:** Registre qualquer detalhe crítico antes da compra (voltagem 110V/220V, dimensões, compatibilidade ou variação de cor/tamanho).
-
+- **Custo-benefício:** Possui 40cm de diâmetro e hélice de alta vazão, garantindo maior circulação de ar em comparação a modelos menores.
+- **Condições de compra:** Disponível por R$ 149,90 na loja, consulte as condições de frete e parcelamento no carrinho.
+- **Ponto de atenção:** Verifique a voltagem correta (110V ou 220V) da sua região antes de finalizar a compra.
 ### Como aproveitar esta oferta
 
 1. Clique no botão **Conferir Oferta** acima para acessar a página oficial do produto na loja parceira.

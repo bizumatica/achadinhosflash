@@ -16,18 +16,18 @@ produto_id: "THZXZL-8F0X"
 sync_preco: true
 ---
 
+
 {{< lead >}}
-Resumo editorial em 1 ou 2 frases diretas: destaque o principal benefício deste produto e por que o valor atual representa uma boa oportunidade frente à média de mercado.
+Kit com 5 cuecas masculinas em microfibra dry fit para maior conforto diário. Excelente custo-benefício pelo preço promocional.
 {{< /lead >}}
 
 {{< ficha-oferta >}}
 
 ### Por que vale o garimpo?
 
-- **Custo-benefício:** Explique em 1 linha o diferencial técnico ou de preço frente aos concorrentes diretos.
-- **Condições de compra:** Informe se há frete grátis, entrega rápida (Prime / Full / Envio Nacional) ou parcelamento sem juros.
-- **Ponto de atenção:** Registre qualquer detalhe crítico antes da compra (voltagem 110V/220V, dimensões, compatibilidade ou variação de cor/tamanho).
-
+- **Custo-benefício:** Tecido em microfibra dry fit que proporciona secagem rápida e alta respirabilidade.
+- **Condições de compra:** Utilize o cupom ECONOMIAML25 para garantir desconto no valor final.
+- **Ponto de atenção:** Verifique a tabela de tamanhos disponível antes de concluir a compra.
 ### Como aproveitar esta oferta
 
 1. Clique no botão **Conferir Oferta** acima para acessar a página oficial do produto na loja parceira.

@@ -8,6 +8,7 @@ usando Gemini API (quando GEMINI_API_KEY estiver definida) com fallback determin
 Uso:
   python3 scripts/gerar-corpo-oferta.py --slug fone-philips-tws --dry-run
   python3 scripts/gerar-corpo-oferta.py --all-drafts
+  python3 scripts/gerar-corpo-oferta.py --fix-placeholders
   python3 scripts/gerar-corpo-oferta.py --text-file dados-brutos.txt --output-body
 """
 
@@ -21,6 +22,7 @@ import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -30,6 +32,48 @@ CONTENT_OFERTAS_DIR = ROOT_DIR / "content" / "ofertas"
 FRONTMATTER_RE = re.compile(r"\A(---\s*\r?\n.*?\r?\n---\s*(?:\r?\n|$))(.*)\Z", re.DOTALL)
 LEAD_MAX_CHARS = 220
 FORBIDDEN_WORDS = ("imperdível", "imperdivel", "aproveite", "arraso", "sensacional")
+PLACEHOLDER_PHRASES = (
+    "Resumo editorial em 1 ou 2 frases diretas",
+    "Destaque principal do produto frente aos concorrentes",
+    "Explique em 1 linha o diferencial técnico",
+    "Informe se há frete grátis",
+    "Registre qualquer detalhe crítico antes da compra",
+    "Observação honesta de curadoria",
+)
+
+
+def load_dotenv_safe(env_path: Path) -> None:
+    """Carrega variáveis de um arquivo .env sem sobrescrever o ambiente existente."""
+    if not env_path.is_file():
+        return
+    try:
+        lines = env_path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].strip()
+        if "=" not in line:
+            continue
+
+        key, val = line.split("=", 1)
+        key = key.strip()
+        if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", key):
+            continue
+        if key in os.environ and os.environ[key].strip():
+            continue
+
+        val = val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+            val = val[1:-1]
+        else:
+            val = re.sub(r"\s+#.*$", "", val).strip()
+
+        os.environ[key] = val
 
 
 def atomic_write_text(path: Path, content: str) -> None:
@@ -171,12 +215,15 @@ def call_gemini_structured(raw_input: str, model: str) -> str | None:
 
     url = (
         "https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{urllib.parse.quote(model, safe='')}:generateContent?key={urllib.parse.quote(api_key, safe='')}"
+        f"{urllib.parse.quote(model, safe='')}:generateContent"
     )
     req = urllib.request.Request(
         url,
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers={"Content-Type": "application/json; charset=utf-8"},
+        headers={
+            "Content-Type": "application/json; charset=utf-8",
+            "x-goog-api-key": api_key,
+        },
         method="POST",
     )
 
@@ -251,7 +298,6 @@ def update_bundle_index(index_md: Path, new_body: str, dry_run: bool) -> None:
     fm_block = m.group(1)
     old_body = m.group(2)
 
-    # Preserva seções extras após '### Por que vale o garimpo?' se existirem, mantendo o bloco principal padronizado
     tail_match = re.search(r"(?ms)^### Como aproveitar esta oferta\b.*$", old_body)
     tail = f"\n{tail_match.group(0).strip()}\n" if tail_match else "\n"
 
@@ -271,20 +317,40 @@ def parse_args() -> argparse.Namespace:
         description="Gera corpo padronizado ({{< lead >}} + {{< ficha-oferta >}}) para ofertas."
     )
     parser.add_argument("--slug", default=None, help="Slug da oferta em content/ofertas/<slug>/index.md.")
+    parser.add_argument(
+        "--target-file",
+        default=None,
+        help="Caminho direto para um index.md (ex.: arquivo temporário antes do mv).",
+    )
     parser.add_argument("--all-drafts", action="store_true", help="Aplica apenas em ofertas com draft: true.")
+    parser.add_argument(
+        "--fix-placeholders",
+        action="store_true",
+        help="Aplica em ofertas que contenham texto-modelo no corpo.",
+    )
     parser.add_argument("--text-file", default=None, help="Arquivo texto com dados brutos do produto.")
     parser.add_argument("--output-body", action="store_true", help="Imprime apenas o bloco Markdown na saída.")
+    parser.add_argument("--no-ai", action="store_true", help="Usa apenas o fallback determinístico.")
     parser.add_argument(
         "--model",
-        default=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
-        help="Modelo Gemini (padrão: gemini-2.5-flash).",
+        default=None,
+        help="Modelo Gemini (padrão: GEMINI_MODEL do ambiente ou gemini-2.5-flash).",
     )
     parser.add_argument("--dry-run", action="store_true", help="Mostra resultado sem gravar arquivos.")
     return parser.parse_args()
 
 
 def main() -> int:
+    load_dotenv_safe(ROOT_DIR / ".env")
     args = parse_args()
+    model = args.model or os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+
+    def render_body(raw_context: str) -> tuple[str, str]:
+        if not args.no_ai:
+            ai_body = call_gemini_structured(raw_context, model)
+            if ai_body:
+                return ai_body, "gemini"
+        return heuristic_body_from_text(raw_context), "fallback"
 
     if args.text_file:
         raw_path = Path(args.text_file)
@@ -292,42 +358,68 @@ def main() -> int:
             print(f"Erro: arquivo não encontrado: '{raw_path}'.", file=sys.stderr)
             return 1
         raw_text = raw_path.read_text(encoding="utf-8")
-        rendered = call_gemini_structured(raw_text, args.model) or heuristic_body_from_text(raw_text)
-        if args.slug:
-            target = CONTENT_OFERTAS_DIR / args.slug / "index.md"
+        rendered, _ = render_body(raw_text)
+        if args.slug or args.target_file:
+            target = (
+                Path(args.target_file)
+                if args.target_file
+                else (CONTENT_OFERTAS_DIR / args.slug / "index.md")
+            )
             if not target.is_file():
                 print(f"Erro: oferta não encontrada em '{target}'.", file=sys.stderr)
                 return 1
             update_bundle_index(target, rendered, dry_run=args.dry_run)
             return 0
-        print(rendered if args.output_body else rendered)
+        print(rendered)
         return 0
 
     targets: list[Path] = []
-    if args.slug:
+    if args.target_file:
+        idx = Path(args.target_file)
+        if not idx.is_file():
+            print(f"Erro: '{idx}' não encontrado.", file=sys.stderr)
+            return 1
+        targets.append(idx)
+    elif args.slug:
         idx = CONTENT_OFERTAS_DIR / args.slug / "index.md"
         if not idx.is_file():
             print(f"Erro: '{idx}' não encontrado.", file=sys.stderr)
             return 1
         targets.append(idx)
+    elif args.fix_placeholders:
+        for idx in sorted(CONTENT_OFERTAS_DIR.glob("*/index.md")):
+            txt = idx.read_text(encoding="utf-8")
+            if any(phrase in txt for phrase in PLACEHOLDER_PHRASES):
+                targets.append(idx)
     elif args.all_drafts:
         for idx in sorted(CONTENT_OFERTAS_DIR.glob("*/index.md")):
             txt = idx.read_text(encoding="utf-8")
             if re.search(r"(?mi)^draft:\s*true\s*$", txt):
                 targets.append(idx)
     else:
-        print("Erro: informe --slug, --all-drafts ou --text-file.", file=sys.stderr)
+        print(
+            "Erro: informe --slug, --target-file, --all-drafts, --fix-placeholders ou --text-file.",
+            file=sys.stderr,
+        )
         return 1
 
     if not targets:
         print("Nenhuma oferta alvo encontrada.")
         return 0
 
-    for idx in targets:
+    stats = {"gemini": 0, "fallback": 0}
+    for i, idx in enumerate(targets):
         ctx = extract_offer_context_from_bundle(idx)
-        rendered = call_gemini_structured(ctx, args.model) or heuristic_body_from_text(ctx)
+        rendered, source = render_body(ctx)
+        stats[source] += 1
         update_bundle_index(idx, rendered, dry_run=args.dry_run)
+        if source == "gemini" and i < len(targets) - 1:
+            time.sleep(0.8)
 
+    print(
+        f"Resumo: {len(targets)} oferta(s) processada(s) — "
+        f"Gemini: {stats['gemini']} | Fallback: {stats['fallback']}."
+    )
     return 0
 
 

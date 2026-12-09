@@ -16,18 +16,18 @@ produto_id: "THZXZL-X03Z"
 sync_preco: true
 ---
 
+
 {{< lead >}}
-Resumo editorial em 1 ou 2 frases diretas: destaque o principal benefício deste produto e por que o valor atual representa uma boa oportunidade frente à média de mercado.
+O Perfume Nautica Voyage Eau De Toilette 100ml oferece uma fragrância fresca ideal para o uso diário por um preço excelente.
 {{< /lead >}}
 
 {{< ficha-oferta >}}
 
 ### Por que vale o garimpo?
 
-- **Custo-benefício:** Explique em 1 linha o diferencial técnico ou de preço frente aos concorrentes diretos.
-- **Condições de compra:** Informe se há frete grátis, entrega rápida (Prime / Full / Envio Nacional) ou parcelamento sem juros.
-- **Ponto de atenção:** Registre qualquer detalhe crítico antes da compra (voltagem 110V/220V, dimensões, compatibilidade ou variação de cor/tamanho).
-
+- **Custo-benefício:** Fragrância amadeirada aquática com boa volumetria de 100ml para uso frequente.
+- **Condições de compra:** Preço promocional de R$ 109,99 conforme anunciado.
+- **Ponto de atenção:** Verifique a fixação esperada para o tipo Eau De Toilette na sua pele.
 ### Como aproveitar esta oferta
 
 1. Clique no botão **Conferir Oferta** acima para acessar a página oficial do produto na loja parceira.

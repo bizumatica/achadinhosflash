@@ -16,18 +16,18 @@ produto_id: "THZXZL-Q2FZ"
 sync_preco: true
 ---
 
+
 {{< lead >}}
-Resumo editorial em 1 ou 2 frases diretas: destaque o principal benefício deste produto e por que o valor atual representa uma boa oportunidade frente à média de mercado.
+Smartwatch Novante com Alexa e chamadas por R$ 134,99. Monitoramento completo de saúde e bateria de longa duração para o seu dia a dia.
 {{< /lead >}}
 
 {{< ficha-oferta >}}
 
 ### Por que vale o garimpo?
 
-- **Custo-benefício:** Explique em 1 linha o diferencial técnico ou de preço frente aos concorrentes diretos.
-- **Condições de compra:** Informe se há frete grátis, entrega rápida (Prime / Full / Envio Nacional) ou parcelamento sem juros.
-- **Ponto de atenção:** Registre qualquer detalhe crítico antes da compra (voltagem 110V/220V, dimensões, compatibilidade ou variação de cor/tamanho).
-
+- **Custo-benefício:** Tela HD de 1.83 polegadas, certificação IP68 e bateria de 300mAh que dura até 10 dias de uso.
+- **Condições de compra:** Disponível por R$ 134,99, consulte as condições de frete e parcelamento na página da oferta.
+- **Ponto de atenção:** Verifique a compatibilidade do sistema de chamadas Bluetooth e funções avançadas com o seu smartphone.
 ### Como aproveitar esta oferta
 
 1. Clique no botão **Conferir Oferta** acima para acessar a página oficial do produto na loja parceira.

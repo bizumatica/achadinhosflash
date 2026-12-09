@@ -16,18 +16,18 @@ produto_id: "THZXZL-FMXG"
 sync_preco: true
 ---
 
+
 {{< lead >}}
-Resumo editorial em 1 ou 2 frases diretas: destaque o principal benefício deste produto e por que o valor atual representa uma boa oportunidade frente à média de mercado.
+Kit de chave de fenda elétrica de precisão 68 em 1 ideal para reparos em eletrônicos, celulares e óculos com ótimo preço.
 {{< /lead >}}
 
 {{< ficha-oferta >}}
 
 ### Por que vale o garimpo?
 
-- **Custo-benefício:** Explique em 1 linha o diferencial técnico ou de preço frente aos concorrentes diretos.
-- **Condições de compra:** Informe se há frete grátis, entrega rápida (Prime / Full / Envio Nacional) ou parcelamento sem juros.
-- **Ponto de atenção:** Registre qualquer detalhe crítico antes da compra (voltagem 110V/220V, dimensões, compatibilidade ou variação de cor/tamanho).
-
+- **Custo-benefício:** Conta com 68 pontas diferentes e design portátil sem fio, superando kits manuais comuns em versatilidade.
+- **Condições de compra:** Preço de R$ 139,00 disponível na plataforma.
+- **Ponto de atenção:** Verifique a compatibilidade dos bits com os parafusos específicos do seu aparelho antes do uso.
 ### Como aproveitar esta oferta
 
 1. Clique no botão **Conferir Oferta** acima para acessar a página oficial do produto na loja parceira.

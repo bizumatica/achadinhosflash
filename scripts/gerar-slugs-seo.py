@@ -26,6 +26,9 @@ import urllib.request
 import uuid
 
 
+ROOT_DIR = Path(__file__).resolve().parent.parent
+DEFAULT_OFFERS_DIR = ROOT_DIR / "content" / "ofertas"
+
 # NOTA: "sem" e "com" NÃO estão aqui porque alteram sentido técnico ("sem fio", "com microfone")
 STOPWORDS_PT = {
     "a", "as", "o", "os", "um", "uma", "uns", "umas",
@@ -45,6 +48,41 @@ TECH_SPEC_RE = re.compile(
     r")$",
     re.IGNORECASE,
 )
+
+
+def load_dotenv_safe(env_path: Path) -> None:
+    """Carrega variáveis de .env sem sobrescrever variáveis já definidas no ambiente."""
+    if not env_path.is_file():
+        return
+    try:
+        lines = env_path.read_text(encoding="utf-8").splitlines()
+    except OSError as exc:
+        print(f"[AVISO] Falha ao ler '{env_path}': {exc}", file=sys.stderr)
+        return
+
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].strip()
+        if "=" not in line:
+            continue
+
+        key, val = line.split("=", 1)
+        key = key.strip()
+        if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", key):
+            continue
+        if key in os.environ and os.environ[key].strip():
+            continue
+
+        val = val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+            val = val[1:-1]
+        else:
+            val = re.sub(r"\s+#.*$", "", val).strip()
+
+        os.environ[key] = val
 
 
 def atomic_write_text(path: Path, content: str) -> None:
@@ -73,7 +111,6 @@ def _extract_smart_fallback(original: str, max_words: int = 6) -> str:
     raw_tokens = [tok.strip(".,;:!?()[]\"'") for tok in text.split()]
     raw_tokens = [tok for tok in raw_tokens if tok]
 
-    # Remove par "sem fio" se já existir "TWS"
     has_tws = any(tok.lower() == "tws" for tok in raw_tokens)
     cleaned_tokens: list[str] = []
     i = 0
@@ -92,7 +129,6 @@ def _extract_smart_fallback(original: str, max_words: int = 6) -> str:
             cleaned_tokens.append(raw_tokens[i])
         i += 1
 
-    # Prioriza: 2 primeiros termos principais + tokens técnicos/numéricos (SKU, 24h, 220°C, TWS)
     head: list[str] = []
     specs: list[str] = []
     for tok in cleaned_tokens:
@@ -125,7 +161,6 @@ def clean_seo_title(raw_title: str, original_fallback: str) -> str:
     orig_norm = _strip_accents_lower(original_fallback)
     txt_norm = _strip_accents_lower(txt)
 
-    # Garante que "fio" nunca apareça isolado quando o original é "sem fio"
     if "sem fio" in orig_norm and not re.search(r"\bsem\s+fio\b", txt_norm):
         if re.search(r"\btws\b", txt, flags=re.I) and re.search(r"\bfio\b", txt, flags=re.I):
             txt = re.sub(r"\s*\bfio\b\s*", " ", txt, flags=re.I)
@@ -136,7 +171,7 @@ def clean_seo_title(raw_title: str, original_fallback: str) -> str:
     words = txt.split()
     if len(words) > 6:
         words = words[:6]
-    return " ".join(words).strip()
+    return " ".join(words).strip() or _extract_smart_fallback(original_fallback, max_words=6)
 
 
 def to_slug(text: str) -> str:
@@ -145,16 +180,33 @@ def to_slug(text: str) -> str:
     return slug or "oferta"
 
 
-def deduplicate_slugs(candidates: list[str]) -> list[str]:
+def get_existing_slugs(offers_dir: Path | None) -> set[str]:
+    if not offers_dir or not offers_dir.is_dir():
+        return set()
+    try:
+        return {p.name for p in offers_dir.iterdir() if p.is_dir()}
+    except OSError:
+        return set()
+
+
+def deduplicate_slugs(candidates: list[str], reserved_slugs: set[str] | None = None) -> list[str]:
     seen: dict[str, int] = {}
+    reserved = set(reserved_slugs or ())
     unique: list[str] = []
+
     for base in candidates:
         count = seen.get(base, 0) + 1
         seen[base] = count
-        if count == 1:
-            unique.append(base)
-        else:
-            unique.append(f"{base}-{count}")
+        candidate = base if count == 1 else f"{base}-{count}"
+
+        while candidate in reserved:
+            count += 1
+            seen[base] = count
+            candidate = f"{base}-{count}"
+
+        reserved.add(candidate)
+        unique.append(candidate)
+
     return unique
 
 
@@ -192,13 +244,16 @@ def call_gemini_titles_chunk(titles: list[str], model: str) -> list[str] | None:
     }
 
     url = (
-        f"https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{urllib.parse.quote(model, safe='')}:generateContent?key={urllib.parse.quote(api_key, safe='')}"
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        f"{urllib.parse.quote(model, safe='')}:generateContent"
     )
     req = urllib.request.Request(
         url,
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers={"Content-Type": "application/json; charset=utf-8"},
+        headers={
+            "Content-Type": "application/json; charset=utf-8",
+            "x-goog-api-key": api_key,
+        },
         method="POST",
     )
 
@@ -209,6 +264,8 @@ def call_gemini_titles_chunk(titles: list[str], model: str) -> list[str] | None:
             candidates = data.get("candidates") or []
             parts = ((candidates[0].get("content") or {}).get("parts") or []) if candidates else []
             raw_json = "".join(str(p.get("text") or "") for p in parts).strip()
+            if not raw_json:
+                return None
             parsed = json.loads(raw_json)
             out_list = parsed.get("titles") if isinstance(parsed, dict) else None
             if not isinstance(out_list, list) or len(out_list) != len(titles):
@@ -228,7 +285,7 @@ def call_gemini_titles_chunk(titles: list[str], model: str) -> list[str] | None:
                 continue
             print(f"[AVISO] Gemini HTTP {exc.code} ({err_body}); usando extração local.", file=sys.stderr)
             return None
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, KeyError, IndexError) as exc:
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, KeyError, IndexError, TypeError) as exc:
             if attempt < 2:
                 time.sleep(1.0 * (attempt + 1))
                 continue
@@ -238,17 +295,28 @@ def call_gemini_titles_chunk(titles: list[str], model: str) -> list[str] | None:
     return None
 
 
-def generate_seo_titles_and_slugs(raw_titles: list[str], model: str, chunk_size: int = 20) -> list[tuple[str, str]]:
+def generate_seo_titles_and_slugs(
+    raw_titles: list[str],
+    model: str,
+    chunk_size: int = 20,
+    no_ai: bool = False,
+    reserved_slugs: set[str] | None = None,
+) -> list[tuple[str, str]]:
+    if chunk_size <= 0:
+        raise ValueError("chunk_size deve ser maior que zero.")
+
     seo_titles: list[str] = []
     for start in range(0, len(raw_titles), chunk_size):
         chunk = raw_titles[start : start + chunk_size]
-        ai_chunk = call_gemini_titles_chunk(chunk, model)
+        ai_chunk = None if no_ai else call_gemini_titles_chunk(chunk, model)
         if ai_chunk is not None:
             seo_titles.extend(ai_chunk)
         else:
             seo_titles.extend(_extract_smart_fallback(item, max_words=6) for item in chunk)
+        if not no_ai and start + chunk_size < len(raw_titles):
+            time.sleep(0.5)
 
-    unique_slugs = deduplicate_slugs([to_slug(t) for t in seo_titles])
+    unique_slugs = deduplicate_slugs([to_slug(t) for t in seo_titles], reserved_slugs=reserved_slugs)
     return list(zip(seo_titles, unique_slugs))
 
 
@@ -260,30 +328,71 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--out-titles", default=None, help="Arquivo de saída para os títulos SEO.")
     parser.add_argument("--out-slugs", default=None, help="Arquivo de saída para os slugs (um por linha).")
     parser.add_argument(
+        "--offers-dir",
+        default=str(DEFAULT_OFFERS_DIR),
+        help="Diretório de ofertas existentes para evitar colisão de slugs.",
+    )
+    parser.add_argument(
+        "--chunk-size",
+        type=int,
+        default=20,
+        help="Quantidade de títulos enviados por requisição ao Gemini (padrão: 20).",
+    )
+    parser.add_argument(
+        "--no-ai",
+        action="store_true",
+        help="Usa apenas o fallback determinístico sem chamar a API.",
+    )
+    parser.add_argument(
         "--model",
-        default=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
-        help="Modelo Gemini (padrão: gemini-2.5-flash).",
+        default=None,
+        help="Modelo Gemini (padrão: GEMINI_MODEL do ambiente ou gemini-2.5-flash).",
     )
     parser.add_argument("--dry-run", action="store_true", help="Exibe o mapeamento sem gravar arquivos.")
     return parser.parse_args()
 
 
 def main() -> int:
+    load_dotenv_safe(ROOT_DIR / ".env")
     args = parse_args()
+    model = (args.model or os.getenv("GEMINI_MODEL") or "gemini-2.5-flash").strip()
+
+    if args.chunk_size <= 0:
+        print("Erro: --chunk-size deve ser maior que zero.", file=sys.stderr)
+        return 1
+
     in_path = Path(args.input)
     if not in_path.is_file():
         print(f"Erro: arquivo de entrada não encontrado: '{in_path}'.", file=sys.stderr)
         return 1
 
-    raw_lines = [
-        ln.strip() for ln in in_path.read_text(encoding="utf-8-sig").splitlines()
-        if ln.strip() and not ln.strip().startswith("#")
-    ]
+    try:
+        raw_lines = [
+            ln.strip() for ln in in_path.read_text(encoding="utf-8-sig").splitlines()
+            if ln.strip() and not ln.strip().startswith("#")
+        ]
+    except OSError as exc:
+        print(f"Erro ao ler arquivo de entrada '{in_path}': {exc}", file=sys.stderr)
+        return 1
+
     if not raw_lines:
         print("Nenhum título encontrado para processar.")
         return 0
 
-    pairs = generate_seo_titles_and_slugs(raw_lines, args.model)
+    reserved = get_existing_slugs(Path(args.offers_dir)) if args.offers_dir else set()
+
+    try:
+        pairs = generate_seo_titles_and_slugs(
+            raw_lines,
+            model=model,
+            chunk_size=args.chunk_size,
+            no_ai=args.no_ai,
+            reserved_slugs=reserved,
+        )
+    except ValueError as exc:
+        print(f"Erro: {exc}", file=sys.stderr)
+        return 1
+
     seo_titles = [t for t, _ in pairs]
     slugs = [s for _, s in pairs]
 
@@ -295,10 +404,14 @@ def main() -> int:
             print("-" * 40)
         return 0
 
-    if args.out_titles:
-        atomic_write_text(Path(args.out_titles), "\n".join(seo_titles) + "\n")
-    if args.out_slugs:
-        atomic_write_text(Path(args.out_slugs), "\n".join(slugs) + "\n")
+    try:
+        if args.out_titles:
+            atomic_write_text(Path(args.out_titles), "\n".join(seo_titles) + "\n")
+        if args.out_slugs:
+            atomic_write_text(Path(args.out_slugs), "\n".join(slugs) + "\n")
+    except OSError as exc:
+        print(f"Erro ao gravar arquivo de saída: {exc}", file=sys.stderr)
+        return 1
 
     if not args.out_titles and not args.out_slugs:
         for slg in slugs:

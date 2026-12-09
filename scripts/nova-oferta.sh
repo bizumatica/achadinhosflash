@@ -742,6 +742,13 @@ Resumo editorial em 1 ou 2 frases diretas: destaque o principal benefício deste
 out_path.write_text(content, encoding="utf-8")
 PYEOF
 
+if [[ -f "scripts/gerar-corpo-oferta.py" ]]; then
+  if ! python3 scripts/gerar-corpo-oferta.py --target-file "$TEMP_DIR/index.md"; then
+    echo "⚠️  Falha ao gerar corpo editorial com IA; aplicando fallback local..." >&2
+    python3 scripts/gerar-corpo-oferta.py --target-file "$TEMP_DIR/index.md" --no-ai
+  fi
+fi
+
 chmod 0755 "$TEMP_DIR"
 chmod 0644 "$TEMP_DIR"/*
 
@@ -758,6 +765,6 @@ else
   if [[ -n "$PROD_ID" ]]; then
     echo "   ID API: $PROD_ID (sync_preco: $SYNC_PRECO)"
   fi
-  echo "👉 Próximo passo: edite '$DEST_DIR/index.md', mude 'draft: false' e rode './scripts/validar-build.sh --strict --clean'."
+  echo "👉 Próximo passo: revise '$DEST_DIR/index.md', mude 'draft: false' e rode './scripts/validar-build.sh --strict --clean'."
   ls -lh "$DEST_DIR"
 fi

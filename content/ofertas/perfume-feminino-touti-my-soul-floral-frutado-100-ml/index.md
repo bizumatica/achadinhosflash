@@ -16,18 +16,18 @@ produto_id: "THZXZL-VKVW"
 sync_preco: true
 ---
 
+
 {{< lead >}}
-Resumo editorial em 1 ou 2 frases diretas: destaque o principal benefício deste produto e por que o valor atual representa uma boa oportunidade frente à média de mercado.
+Perfume feminino Touti My Soul com fragrância floral frutada em frasco de 100 ml por R$ 64,89. Boa opção para uso diário com preço acessível.
 {{< /lead >}}
 
 {{< ficha-oferta >}}
 
 ### Por que vale o garimpo?
 
-- **Custo-benefício:** Explique em 1 linha o diferencial técnico ou de preço frente aos concorrentes diretos.
-- **Condições de compra:** Informe se há frete grátis, entrega rápida (Prime / Full / Envio Nacional) ou parcelamento sem juros.
-- **Ponto de atenção:** Registre qualquer detalhe crítico antes da compra (voltagem 110V/220V, dimensões, compatibilidade ou variação de cor/tamanho).
-
+- **Custo-benefício:** Fragrância com volumetria de 100 ml que oferece boa durabilidade e projeção na pele comparada a similares da mesma faixa de preço.
+- **Condições de compra:** Preço promocional de R$ 64,89, verifique as condições de frete e parcelamento na página do vendedor.
+- **Ponto de atenção:** Verifique se a familia olfativa floral frutada atende ao seu gosto pessoal antes de comprar.
 ### Como aproveitar esta oferta
 
 1. Clique no botão **Conferir Oferta** acima para acessar a página oficial do produto na loja parceira.

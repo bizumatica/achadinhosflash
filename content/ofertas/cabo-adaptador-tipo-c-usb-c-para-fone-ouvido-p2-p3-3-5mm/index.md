@@ -16,18 +16,18 @@ produto_id: "THZXZL-X7PB"
 sync_preco: true
 ---
 
+
 {{< lead >}}
-Resumo editorial em 1 ou 2 frases diretas: destaque o principal benefício deste produto e por que o valor atual representa uma boa oportunidade frente à média de mercado.
+Conecte fones P2 a celulares com entrada Tipo-C por apenas R$ 18,85. Solução prática e econômica para usar seus fones tradicionais.
 {{< /lead >}}
 
 {{< ficha-oferta >}}
 
 ### Por que vale o garimpo?
 
-- **Custo-benefício:** Explique em 1 linha o diferencial técnico ou de preço frente aos concorrentes diretos.
-- **Condições de compra:** Informe se há frete grátis, entrega rápida (Prime / Full / Envio Nacional) ou parcelamento sem juros.
-- **Ponto de atenção:** Registre qualquer detalhe crítico antes da compra (voltagem 110V/220V, dimensões, compatibilidade ou variação de cor/tamanho).
-
+- **Custo-benefício:** Permite continuar usando fones de ouvido convencionais de 3.5mm em smartphones modernos sem entrada dedicada.
+- **Condições de compra:** Disponível por R$ 18,85 na plataforma.
+- **Ponto de atenção:** Verifique a compatibilidade do adaptador com o modelo específico do seu smartphone antes da compra.
 ### Como aproveitar esta oferta
 
 1. Clique no botão **Conferir Oferta** acima para acessar a página oficial do produto na loja parceira.
