@@ -77,8 +77,14 @@ jobs:
           python3 scripts/preparar-social.py
 
       - name: Instalar ffmpeg para vídeos sociais (com fallback)
-        if: ${{ secrets.TIKTOK_ACCESS_TOKEN != '' }}
+        env:
+          TIKTOK_ACCESS_TOKEN: ${{ secrets.TIKTOK_ACCESS_TOKEN }}
         run: |
+          if [[ -z "${TIKTOK_ACCESS_TOKEN:-}" ]]; then
+            echo "[INFO] TIKTOK_ACCESS_TOKEN ausente; pulando instalação do ffmpeg."
+            exit 0
+          fi
+
           if ! command -v ffmpeg >/dev/null 2>&1; then
             for tentativa in 1 2 3; do
               if sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg; then
