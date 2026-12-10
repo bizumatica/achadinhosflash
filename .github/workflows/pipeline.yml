@@ -10,9 +10,10 @@ on:
       - "scripts/**"
       - ".github/workflows/pipeline.yml"
   schedule:
-    # Roda de hora em hora (no minuto 10 para evitar pico do minuto 00);
-    # a janela diária (07h–21h BRT) e o espaçamento mínimo são controlados pelo postar-telegram.py.
-    - cron: "10 * * * *"
+    # Janela 07h–21h BRT (UTC-3) = 10:10 às 23:10 UTC (07:10 às 20:10 BRT).
+    # Não inclui 00:10 UTC (21:10 BRT) porque a janela diária encerra às 21h.
+    # O minuto 10 evita o pico do minuto 00 na fila do GitHub Actions.
+    - cron: "10 10-23 * * *"
   workflow_dispatch:
 
 # Evita concorrência entre push manual e execução agendada

@@ -339,9 +339,11 @@ def _build_offer(bundle_dir: Path, base_url: str, slug_filter: str | None) -> di
             file=sys.stderr,
         )
 
+    prod_id_raw = str(fm.get("produto_id") or "").strip().upper()
+
     return {
         "slug": slug,
-        "produto_id": str(fm.get("produto_id") or "").strip() or None,
+        "produto_id": prod_id_raw or None,
         "title": str(fm.get("title") or slug.replace("-", " ").title()).strip(),
         "price_cents": preco_por_cents,
         "old_price_cents": preco_de_cents,
@@ -373,8 +375,12 @@ def find_previous_state(
         return slug, state_offers[slug]
 
     if produto_id:
+        target_id = produto_id.strip().upper()
         for existing_slug, entry in state_offers.items():
-            if isinstance(entry, dict) and entry.get("produto_id") == produto_id:
+            if not isinstance(entry, dict):
+                continue
+            existing_id = str(entry.get("produto_id") or "").strip().upper()
+            if existing_id and existing_id == target_id:
                 return existing_slug, entry
 
     return None, None

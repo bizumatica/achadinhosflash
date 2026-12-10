@@ -1,21 +1,28 @@
 #!/usr/bin/env python3
-"""Gera fila/copies para Pinterest, Instagram e TikTok de forma idempotente e sem duplicatas."""
+"""Gera fila/copies para Pinterest, Instagram e TikTok de forma idempotente, com lock e limpeza."""
 
 from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
-import ipaddress
 import json
-import os
+import math
 from pathlib import Path
 import re
 import sys
 from typing import Any
 import unicodedata
-import urllib.parse
-import uuid
 
+from estado_compartilhado import (
+    atomic_write_json,
+    find_state_entry,
+    is_valid_public_http_url,
+    load_json_dict,
+    normalize_produto_id,
+    parse_bool,
+    should_publish_channel,
+    state_file_lock,
+)
 
 IMAGE_EXTENSIONS = (".webp", ".jpg", ".jpeg", ".png", ".avif")
 PREFERRED_IMAGE_EXTENSIONS = IMAGE_EXTENSIONS[:-1]
@@ -140,7 +147,7 @@ def parse_price_cents(value: Any) -> int | None:
     if isinstance(value, int):
         return value * 100
     if isinstance(value, float):
-        return round(value * 100)
+        return round(value * 100) if math.isfinite(value) else None
 
     cleaned = re.sub(r"[^\d,\.]", "", str(value).strip())
     if not cleaned:
@@ -164,91 +171,6 @@ def parse_price_cents(value: Any) -> int | None:
 def format_brl(cents: int) -> str:
     formatted = f"{cents / 100:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
     return f"R$ {formatted}"
-
-
-def is_valid_http_url(url: str) -> bool:
-    if not url or any(ch.isspace() for ch in url):
-        return False
-    parsed = urllib.parse.urlparse(url)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        return False
-    if parsed.username or parsed.password:
-        return False
-    host = parsed.hostname.lower().strip(".")
-    if host in ("localhost", "ip6-localhost") or host.endswith((".local", ".internal")):
-        return False
-    try:
-        ip = ipaddress.ip_address(host)
-        return not (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved)
-    except ValueError:
-        return "." in host
-
-
-def load_json_dict(path: Path, default: dict[str, Any], required_key: str) -> dict[str, Any]:
-    if not path.exists():
-        return default
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise RuntimeError(f"Falha ao ler JSON '{path}': {exc}") from exc
-    if not isinstance(data, dict) or not isinstance(data.get(required_key), dict):
-        raise RuntimeError(f"Estrutura inválida em '{path}'.")
-    return data
-
-
-def atomic_write_json(path: Path, data: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.parent / f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
-    try:
-        tmp_path.write_text(
-            json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
-        tmp_path.replace(path)
-    finally:
-        if tmp_path.exists():
-            try:
-                tmp_path.unlink()
-            except OSError:
-                pass
-
-
-def find_state_entry(
-    state_offers: dict[str, Any], slug: str, produto_id: str | None
-) -> tuple[str | None, dict[str, Any] | None]:
-    if slug in state_offers and isinstance(state_offers[slug], dict):
-        return slug, state_offers[slug]
-    if produto_id:
-        target_id = produto_id.strip().upper()
-        for existing_slug, entry in state_offers.items():
-            if not isinstance(entry, dict):
-                continue
-            existing_id = str(entry.get("produto_id") or "").strip().upper()
-            if existing_id and existing_id == target_id:
-                return existing_slug, entry
-    return None, None
-
-
-def should_prepare_social(
-    price_cents: int, prev_state: dict[str, Any] | None, min_drop_percent: float
-) -> tuple[bool, str]:
-    if not prev_state or prev_state.get("social_prepared_price_cents") is None:
-        return True, "nova_oferta"
-
-    if bool(prev_state.get("social_drop_alert_sent")):
-        return False, "alerta_queda_ja_preparado"
-
-    prev_cents = prev_state.get("social_prepared_price_cents")
-    if isinstance(prev_cents, int) and prev_cents > 0 and price_cents < prev_cents:
-        drop_pct = ((prev_cents - price_cents) / prev_cents) * 100.0
-        if drop_pct >= min_drop_percent:
-            return (
-                True,
-                f"queda_preco ({format_brl(prev_cents)} -> {format_brl(price_cents)}, -{drop_pct:.1f}%)",
-            )
-        return False, "queda_abaixo_do_minimo"
-
-    return False, "ja_preparada"
 
 
 def _ascii_slug_token(raw: str) -> str:
@@ -363,7 +285,7 @@ def _load_offer(
         print(f"[AVISO] Falha ao ler '{index_md}': {exc}", file=sys.stderr)
         return None
 
-    if str(fm.get("draft", "")).strip().lower() != "false":
+    if parse_bool(fm.get("draft"), default=True):
         return None
 
     price_cents = parse_price_cents(fm.get("preco_por"))
@@ -372,7 +294,7 @@ def _load_offer(
 
     site_url = f"{base_url}ofertas/{slug}/"
     raw_affiliate = str(fm.get("link_afiliado") or "").strip()
-    primary_url = raw_affiliate if is_valid_http_url(raw_affiliate) else site_url
+    primary_url = raw_affiliate if is_valid_public_http_url(raw_affiliate) else site_url
 
     img = find_bundle_image(bundle, fm.get("image"))
     rel_img: str | None = None
@@ -387,11 +309,10 @@ def _load_offer(
 
     stores = fm.get("stores") if isinstance(fm.get("stores"), list) else []
     tags = fm.get("tags") if isinstance(fm.get("tags"), list) else []
-    prod_id_raw = str(fm.get("produto_id") or "").strip()
 
     return {
         "slug": slug,
-        "produto_id": prod_id_raw.upper() if prod_id_raw else None,
+        "produto_id": normalize_produto_id(fm.get("produto_id")),
         "title": str(fm.get("title") or slug.replace("-", " ").title()).strip(),
         "price_cents": price_cents,
         "cupom": str(fm.get("cupom") or "").strip(),
@@ -408,8 +329,8 @@ def main() -> int:
     if args.limit is not None and args.limit < 0:
         print("Erro: --limit não pode ser negativo.", file=sys.stderr)
         return 1
-    if args.min_drop_percent < 0:
-        print("Erro: --min-drop-percent não pode ser negativo.", file=sys.stderr)
+    if not math.isfinite(args.min_drop_percent) or args.min_drop_percent < 0:
+        print("Erro: --min-drop-percent deve ser finito >= 0.", file=sys.stderr)
         return 1
 
     content_dir = Path(args.content_dir)
@@ -421,64 +342,90 @@ def main() -> int:
     queue_path = Path(args.queue_file)
     try:
         base_url = extract_base_url(Path(args.config_file))
-        state = load_json_dict(state_path, {"version": 1, "meta": {}, "offers": {}}, "offers")
-        queue = load_json_dict(queue_path, {"version": 1, "items": {}}, "items")
     except RuntimeError as exc:
         print(f"Erro: {exc}", file=sys.stderr)
         return 1
 
-    state_offers: dict[str, Any] = state["offers"]
-    queue_items: dict[str, Any] = queue["items"]
-    processed = 0
-
+    active_offers: list[dict[str, Any]] = []
+    active_slugs: set[str] = set()
     for bundle in sorted(content_dir.iterdir()):
-        if args.limit is not None and processed >= args.limit:
-            break
+        offer = _load_offer(bundle, content_dir, base_url, None)
+        if offer is not None:
+            active_slugs.add(offer["slug"])
+            if not args.slug or offer["slug"] == args.slug:
+                active_offers.append(offer)
 
-        offer = _load_offer(bundle, content_dir, base_url, args.slug)
-        if offer is None:
-            continue
-
-        slug = offer["slug"]
-        prev_slug, prev_state = find_state_entry(state_offers, slug, offer["produto_id"])
-        eligible, reason = should_prepare_social(
-            offer["price_cents"], prev_state, args.min_drop_percent
-        )
-        if not eligible:
-            continue
-
-        payload = build_social_payload(offer, reason)
-        if args.dry_run:
-            print(f"[DRY-RUN] slug={slug} motivo={reason}")
-            print(json.dumps(payload, ensure_ascii=False, indent=2))
-            print("-" * 40)
-            processed += 1
-            continue
-
-        already_alerted = bool(prev_state and prev_state.get("social_drop_alert_sent"))
-        is_drop = reason.startswith("queda_preco")
-
-        if prev_slug and prev_slug != slug:
-            queue_items.pop(prev_slug, None)
-            entry = state_offers.pop(prev_slug)
-        else:
-            entry = state_offers.get(slug) or {"produto_id": offer["produto_id"]}
-
-        entry["produto_id"] = offer["produto_id"]
-        entry["social_prepared_at"] = payload["prepared_at"]
-        entry["social_prepared_price_cents"] = offer["price_cents"]
-        entry["social_drop_alert_sent"] = already_alerted or is_drop
-        state_offers[slug] = entry
-        queue_items[slug] = payload
-        processed += 1
-
-    if not args.dry_run and processed > 0:
+    with state_file_lock(state_path):
         try:
-            atomic_write_json(queue_path, queue)
-            atomic_write_json(state_path, state)
-        except OSError as exc:
-            print(f"Erro ao gravar fila/estado social: {exc}", file=sys.stderr)
+            state = load_json_dict(state_path, {"version": 1, "meta": {}, "offers": {}}, "offers")
+            queue = load_json_dict(queue_path, {"version": 1, "items": {}}, "items")
+        except RuntimeError as exc:
+            print(f"Erro: {exc}", file=sys.stderr)
             return 1
+
+        state_offers: dict[str, Any] = state["offers"]
+        queue_items: dict[str, Any] = queue["items"]
+        processed = 0
+        queue_dirty = False
+
+        # Remove da fila social ofertas que foram arquivadas (draft: true) ou excluídas
+        if args.slug is None:
+            stale_slugs = [s for s in list(queue_items.keys()) if s not in active_slugs]
+            for stale in stale_slugs:
+                queue_items.pop(stale, None)
+                queue_dirty = True
+
+        for offer in active_offers:
+            if args.limit is not None and processed >= args.limit:
+                break
+
+            slug = offer["slug"]
+            prev_slug, prev_state = find_state_entry(state_offers, slug, offer["produto_id"])
+            eligible, reason = should_publish_channel(
+                offer["price_cents"],
+                prev_state,
+                posted_at_key="social_prepared_at",
+                posted_price_key="social_prepared_price_cents",
+                drop_alert_key="social_drop_alert_sent",
+                min_drop_percent=args.min_drop_percent,
+            )
+            if not eligible:
+                continue
+
+            payload = build_social_payload(offer, reason)
+            if args.dry_run:
+                print(f"[DRY-RUN] slug={slug} motivo={reason}")
+                print(json.dumps(payload, ensure_ascii=False, indent=2))
+                print("-" * 40)
+                processed += 1
+                continue
+
+            already_alerted = bool(prev_state and parse_bool(prev_state.get("social_drop_alert_sent")))
+            is_drop = reason.startswith("queda_preco")
+
+            if prev_slug and prev_slug != slug:
+                queue_items.pop(prev_slug, None)
+                entry = dict(state_offers.pop(prev_slug))
+            else:
+                entry = dict(state_offers.get(slug) or {})
+
+            entry["produto_id"] = offer["produto_id"] or normalize_produto_id(entry.get("produto_id"))
+            entry["social_prepared_at"] = payload["prepared_at"]
+            entry["social_prepared_price_cents"] = offer["price_cents"]
+            entry["social_drop_alert_sent"] = already_alerted or is_drop
+            state_offers[slug] = entry
+            queue_items[slug] = payload
+            processed += 1
+            queue_dirty = True
+
+        if not args.dry_run and (processed > 0 or queue_dirty):
+            try:
+                atomic_write_json(queue_path, queue)
+                if processed > 0:
+                    atomic_write_json(state_path, state)
+            except OSError as exc:
+                print(f"Erro ao gravar fila/estado social: {exc}", file=sys.stderr)
+                return 1
 
     print(f"Concluído. Ofertas preparadas para redes sociais: {processed}")
     return 0
