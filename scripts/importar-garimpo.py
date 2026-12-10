@@ -3,21 +3,22 @@
 scripts/importar-garimpo.py
 Orquestra a importação de ofertas a partir de CSV (Google Planilhas / Calc / Excel),
 integrando SEO via scripts/gerar-slugs-seo.py (com fallback local seguro),
-sanitização estrita de preços BRL, taxonomia fechada, bloqueio de duplicatas e
-delegação atômica ao scripts/nova-oferta.sh --batch-item.
+sanitização estrita de preços BRL, taxonomia fechada, bloqueio de duplicatas,
+proteção anti-SSRF com resolução DNS e delegação atômica ao scripts/nova-oferta.sh.
 
 Uso:
   python3 scripts/importar-garimpo.py --init-csv
   python3 scripts/importar-garimpo.py --dry-run
   python3 scripts/importar-garimpo.py --csv garimpo/garimpo.csv
   python3 scripts/importar-garimpo.py --clean-imported
-  python3 scripts/importar-garimpo.py --no-seo-ai --limit 10
+  python3 scripts/importar-garimpo.py --no-ai --limit 10
 """
 
 from __future__ import annotations
 
 import argparse
 import csv
+import io
 import ipaddress
 import os
 from pathlib import Path
@@ -135,7 +136,6 @@ CATEGORY_MAP = {
     "alimentos": "Mercado e Alimentos",
 }
 
-# Termos genéricos de marketing proibidos em slugs/títulos SEO
 SEO_BANNED_WORDS = {
     "oferta",
     "ofertas",
@@ -157,6 +157,8 @@ SEO_BANNED_WORDS = {
     "queima",
 }
 
+_DNS_CACHE: dict[str, bool] = {}
+
 
 def sanitize_single_line(text: str) -> str:
     """Remove quebras de linha e caracteres de controle para não corromper YAML/CLI."""
@@ -170,13 +172,21 @@ def strip_accents_lower(text: str) -> str:
     return re.sub(r"[^a-zA-Z0-9]+", "", norm).lower()
 
 
+def normalize_slug_tokens(raw_slug: str) -> str:
+    """Normaliza um slug preservando sufixos numéricos e evitando hífens duplicados."""
+    norm = unicodedata.normalize("NFKD", raw_slug).encode("ascii", "ignore").decode("ascii").lower()
+    slug = re.sub(r"[^a-z0-9]+", "-", norm).strip("-")
+    if len(slug) > 72:
+        slug = slug[:72].rsplit("-", 1)[0].strip("-")
+    return slug
+
+
 def slugify_local(text: str) -> str:
     """
     Gera slug URL-safe local preservando especificações técnicas críticas
     (ex.: 'sem-fio', modelos alfanuméricos, medidas) e removendo termos genéricos.
     """
     norm = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii").lower()
-    # Protege termos compostos técnicos antes da tokenização
     norm = re.sub(r"\bsem\s+fio\b", "semfio", norm)
     norm = re.sub(r"\bcom\s+fio\b", "comfio", norm)
     tokens = re.findall(r"[a-z0-9]+", norm)
@@ -198,49 +208,54 @@ def slugify_local(text: str) -> str:
     return slug
 
 
-def resolve_seo_slugs(titles: list[str], use_ai: bool) -> dict[str, str]:
+def resolve_seo_slugs_ordered(titles: list[str], use_ai: bool) -> list[str]:
     """
-    Consulta scripts/gerar-slugs-seo.py em lote quando disponível e permitido;
-    faz fallback transparente para slugify_local() em qualquer falha.
+    Resolve slugs SEO mantendo estritamente a ordem e quantidade da lista de entrada,
+    sem sobrescrever itens com títulos iguais e com fallback local determinístico.
     """
-    mapping: dict[str, str] = {t: slugify_local(t) for t in titles}
+    fallback_list = [slugify_local(t) for t in titles]
     if not use_ai or not titles or not GERAR_SLUGS_SCRIPT.is_file():
-        return mapping
+        return fallback_list
 
     tmp_in = ROOT_DIR / f".tmp-seo-titles-{os.getpid()}-{uuid.uuid4().hex}.txt"
+    tmp_out = ROOT_DIR / f".tmp-seo-slugs-{os.getpid()}-{uuid.uuid4().hex}.txt"
     try:
         tmp_in.write_text("\n".join(titles) + "\n", encoding="utf-8")
         res = subprocess.run(
-            [sys.executable, str(GERAR_SLUGS_SCRIPT), "--input", str(tmp_in), "--dry-run"],
+            [
+                sys.executable,
+                str(GERAR_SLUGS_SCRIPT),
+                "--input",
+                str(tmp_in),
+                "--out-slugs",
+                str(tmp_out),
+            ],
             cwd=ROOT_DIR,
             capture_output=True,
             text=True,
-            timeout=45,
+            timeout=60,
         )
-        if res.returncode != 0:
-            return mapping
+        if res.returncode != 0 or not tmp_out.is_file():
+            return fallback_list
 
-        current_orig: str | None = None
-        for line in res.stdout.splitlines():
-            line_s = line.strip()
-            if line_s.startswith("ORIG :"):
-                current_orig = line_s.split(":", 1)[1].strip()
-            elif line_s.startswith("SLUG :") and current_orig:
-                raw_slug = line_s.split(":", 1)[1].strip()
-                safe_slug = slugify_local(raw_slug.replace("-", " "))
-                if safe_slug and current_orig in mapping:
-                    mapping[current_orig] = safe_slug
-                current_orig = None
+        out_lines = [ln.strip() for ln in tmp_out.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        if len(out_lines) != len(titles):
+            return fallback_list
+
+        resolved: list[str] = []
+        for idx, raw_slug in enumerate(out_lines):
+            clean = normalize_slug_tokens(raw_slug)
+            resolved.append(clean if clean else fallback_list[idx])
+        return resolved
     except (OSError, subprocess.TimeoutExpired):
-        pass
+        return fallback_list
     finally:
-        if tmp_in.exists():
-            try:
-                tmp_in.unlink()
-            except OSError:
-                pass
-
-    return mapping
+        for tmp_file in (tmp_in, tmp_out):
+            if tmp_file.exists():
+                try:
+                    tmp_file.unlink()
+                except OSError:
+                    pass
 
 
 def nova_oferta_supports_slug_flag() -> bool:
@@ -260,18 +275,23 @@ def nova_oferta_supports_slug_flag() -> bool:
 
 
 def detect_delimiter(text: str) -> str:
-    """Detecta delimitador fora de aspas considerando as primeiras linhas não vazias."""
-    sample_lines = [ln for ln in text.splitlines() if ln.strip()][:5]
-    if not sample_lines:
-        return ","
-    sample = "\n".join(sample_lines)
+    """Detecta delimitador considerando registros CSV reais (tolerante a quebras entre aspas)."""
+    for candidate in (";", ",", "\t"):
+        try:
+            reader = csv.reader(io.StringIO(text), delimiter=candidate)
+            first_row = next(reader, [])
+            if len(first_row) >= 5:
+                mapped = {HEADER_ALIASES.get(strip_accents_lower(h)) for h in first_row}
+                if {"titulo", "loja", "preco_por"}.issubset(mapped):
+                    return candidate
+        except csv.Error:
+            continue
+
+    sample = "\n".join(text.splitlines()[:10])
     try:
-        dialect = csv.Sniffer().sniff(sample, delimiters=",;\t")
-        return dialect.delimiter
+        return csv.Sniffer().sniff(sample, delimiters=",;\t").delimiter
     except csv.Error:
-        semicolons = sum(1 for ln in sample_lines for ch in ln if ch == ";")
-        commas = sum(1 for ln in sample_lines for ch in ln if ch == ",")
-        return ";" if semicolons > commas else ","
+        return ";" if sample.count(";") > sample.count(",") else ","
 
 
 def parse_price_cents(raw: str) -> int | None:
@@ -283,13 +303,11 @@ def parse_price_cents(raw: str) -> int | None:
     if not val:
         return None
 
-    # Isola tokens numéricos com separadores de milhar/decimal
     tokens = re.findall(r"\d+(?:[.,]\d+)*", val)
     if len(tokens) != 1:
         return None
     cleaned = tokens[0]
 
-    # Trata milhar brasileiro sem centavos (ex.: "1.299" -> 129900 centavos)
     if re.match(r"^\d{1,3}(?:\.\d{3})+$", cleaned):
         return int(cleaned.replace(".", "")) * 100
 
@@ -314,8 +332,20 @@ def format_brl(cents: int) -> str:
     return f"R$ {formatted}"
 
 
-def is_safe_public_http_url(url: str) -> bool:
-    """Valida URL HTTP(S) pública bloqueando localhost, IPs privados e credenciais."""
+def _is_forbidden_ip(ip_str: str) -> bool:
+    ip = ipaddress.ip_address(ip_str)
+    return (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    )
+
+
+def is_safe_public_http_url(url: str, resolve_dns: bool = True) -> bool:
+    """Valida URL HTTP(S) pública bloqueando localhost, IPs privados, credenciais e DNS interno."""
     if not url or any(ch.isspace() for ch in url):
         return False
     parsed = urllib.parse.urlparse(url)
@@ -325,36 +355,46 @@ def is_safe_public_http_url(url: str) -> bool:
         return False
 
     host = parsed.hostname.lower().strip(".")
-    if host in ("localhost", "ip6-localhost") or host.endswith((".local", ".internal")):
+    if host in ("localhost", "ip6-localhost") or host.endswith((".local", ".internal", ".localhost")):
         return False
 
     try:
-        ip = ipaddress.ip_address(host)
-        if (
-            ip.is_private
-            or ip.is_loopback
-            or ip.is_link_local
-            or ip.is_multicast
-            or ip.is_reserved
-            or ip.is_unspecified
-        ):
-            return False
+        return not _is_forbidden_ip(host)
     except ValueError:
-        # Hostname DNS: exige ao menos um ponto (ex.: amazon.com.br)
         if "." not in host:
             return False
 
-    return True
+    if not resolve_dns:
+        return True
+
+    if host in _DNS_CACHE:
+        return _DNS_CACHE[host]
+
+    try:
+        infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+        if not infos:
+            _DNS_CACHE[host] = False
+            return False
+        for info in infos:
+            resolved_ip = info[4][0]
+            if _is_forbidden_ip(resolved_ip):
+                _DNS_CACHE[host] = False
+                return False
+        _DNS_CACHE[host] = True
+        return True
+    except (socket.gaierror, ValueError, OSError):
+        # Em ambiente offline/sem DNS, permite hostname sintaticamente válido
+        return True
 
 
-def is_valid_image_ref(ref: str) -> bool:
-    """Aceita URL HTTP(S) pública válida ou caminho relativo seguro de arquivo local existente."""
+def is_valid_image_ref(ref: str, resolve_dns: bool = True) -> bool:
+    """Aceita URL HTTP(S) pública válida ou arquivo local existente e não vazio dentro do repo."""
     val = (ref or "").strip()
     if not val:
         return False
     parsed = urllib.parse.urlparse(val)
     if parsed.scheme in ("http", "https"):
-        return is_safe_public_http_url(val)
+        return is_safe_public_http_url(val, resolve_dns=resolve_dns)
     if parsed.scheme:
         return False
 
@@ -369,7 +409,28 @@ def is_valid_image_ref(ref: str) -> bool:
         candidate.relative_to(ROOT_DIR)
     except ValueError:
         return False
-    return candidate.is_file()
+    return candidate.is_file() and candidate.stat().st_size > 0
+
+
+def _extract_frontmatter_block(text: str) -> str:
+    m = re.match(r"\A---\s*\r?\n(.*?)\r?\n---(?:\r?\n|$)", text, flags=re.S)
+    return m.group(1) if m else text
+
+
+def _extract_yaml_first_list_item(fm: str, key: str) -> str:
+    # Formato inline: stores: ["Amazon"] ou stores: Amazon
+    m_inline = re.search(rf'(?mi)^{re.escape(key)}\s*:\s*\[?\s*["\']?([^"\'\],\r\n#]+)', fm)
+    if m_inline and m_inline.group(1).strip():
+        return m_inline.group(1).strip()
+
+    # Formato bloco YAML:
+    # stores:
+    #   - "Amazon"
+    m_block = re.search(
+        rf'(?ms)^{re.escape(key)}\s*:\s*\r?\n(?:\s*#.*\r?\n)*\s*-\s*["\']?([^"\'\r\n#]+)',
+        fm,
+    )
+    return m_block.group(1).strip() if m_block else ""
 
 
 def index_existing_catalog(
@@ -396,12 +457,12 @@ def index_existing_catalog(
         except OSError:
             continue
 
-        m_id = re.search(r'(?mi)^(?:produto_id|asin|sku)\s*[:=]\s*["\']?([^"\'\r\n#,]+)["\']?', text)
-        m_store = re.search(r'(?mi)^stores?\s*[:=]\s*\[?["\']?([^"\'\],\r\n]+)', text)
-        m_url = re.search(r'(?mi)^(?:link_afiliado|affiliate_url|link|url)\s*[:=]\s*["\']?(https?://[^"\'\r\n]+)["\']?', text)
+        fm = _extract_frontmatter_block(text)
+        m_id = re.search(r'(?mi)^(?:produto_id|asin|sku)\s*[:=]\s*["\']?([^"\'\r\n#,]+)["\']?', fm)
+        m_url = re.search(r'(?mi)^(?:link_afiliado|affiliate_url|link|url)\s*[:=]\s*["\']?(https?://[^"\'\r\n]+)["\']?', fm)
 
         prod_id = m_id.group(1).strip().upper() if m_id else ""
-        raw_store = m_store.group(1).strip() if m_store else ""
+        raw_store = _extract_yaml_first_list_item(fm, "stores") or _extract_yaml_first_list_item(fm, "store")
         store = STORE_MAP.get(strip_accents_lower(raw_store), raw_store)
         if prod_id:
             existing_ids[(store, prod_id)] = slug
@@ -497,6 +558,7 @@ def normalize_row(raw_row: dict[Any, Any]) -> dict[str, str]:
 def validate_row_preflight(
     row: dict[str, str],
     slug_override: str | None = None,
+    resolve_dns: bool = True,
 ) -> tuple[dict[str, str] | None, str | None]:
     titulo = row["titulo"]
     if not titulo:
@@ -529,7 +591,7 @@ def validate_row_preflight(
             return None, f"preco_de ({format_brl(de_cents)}) deve ser maior que preco_por ({format_brl(por_cents)})"
 
     link = row["link_afiliado"]
-    if not is_safe_public_http_url(link):
+    if not is_safe_public_http_url(link, resolve_dns=resolve_dns):
         return None, f"link_afiliado inválido ou inseguro ({link!r})"
 
     prod_id = row["produto_id"]
@@ -550,8 +612,8 @@ def validate_row_preflight(
     tags = ", ".join(t.strip() for t in row["tags"].split(",") if t.strip() and not t.strip().startswith("-"))
 
     imagem = row["imagem"]
-    if not is_valid_image_ref(imagem):
-        return None, f"imagem inválida, ausente ou arquivo local inexistente ({imagem!r})"
+    if not is_valid_image_ref(imagem, resolve_dns=resolve_dns):
+        return None, f"imagem inválida, ausente ou arquivo local vazio/inexistente ({imagem!r})"
 
     return {
         "slug": slug,
@@ -581,6 +643,11 @@ def parse_args() -> argparse.Namespace:
         help="Não chama scripts/gerar-slugs-seo.py; usa apenas sanitização local de slugs.",
     )
     parser.add_argument(
+        "--no-ai",
+        action="store_true",
+        help="Desativa IA tanto nos slugs quanto na geração do corpo editorial.",
+    )
+    parser.add_argument(
         "--clean-imported",
         action="store_true",
         help="Remove do CSV as linhas importadas/duplicadas com sucesso, mantendo apenas pendentes/erros.",
@@ -595,6 +662,7 @@ def main() -> int:
         print("Erro: --limit não pode ser negativo.", file=sys.stderr)
         return 1
 
+    use_seo_ai = not (args.no_seo_ai or args.no_ai)
     csv_path = Path(args.csv)
     if args.init_csv:
         return init_csv(csv_path, args.force)
@@ -655,15 +723,21 @@ def main() -> int:
                 norm = normalize_row(raw_row)
                 raw_entries.append((line_num, raw_row, norm))
 
-        # Pré-resolução de slugs SEO em lote para os títulos candidatos
-        candidate_titles = [
-            norm["titulo"]
-            for _, _, norm in raw_entries
+        # Pré-resolução ordenada de slugs SEO apenas para linhas ativas
+        active_indices = [
+            idx
+            for idx, (_, _, norm) in enumerate(raw_entries)
             if norm["titulo"] and not norm["titulo"].startswith("#")
         ]
-        seo_slug_map = resolve_seo_slugs(candidate_titles, use_ai=not args.no_seo_ai)
+        candidate_titles = [raw_entries[idx][2]["titulo"] for idx in active_indices]
+        resolved_slugs = resolve_seo_slugs_ordered(candidate_titles, use_ai=use_seo_ai)
+        slug_by_entry_idx = dict(zip(active_indices, resolved_slugs))
 
-        for line_num, raw_row, row in raw_entries:
+        child_env = os.environ.copy()
+        if args.no_ai:
+            child_env.pop("GEMINI_API_KEY", None)
+
+        for entry_idx, (line_num, raw_row, row) in enumerate(raw_entries):
             if row["titulo"].startswith("#"):
                 remaining_rows.append(raw_row)
                 continue
@@ -672,8 +746,12 @@ def main() -> int:
                 remaining_rows.append(raw_row)
                 continue
 
-            chosen_slug = seo_slug_map.get(row["titulo"])
-            parsed, err = validate_row_preflight(row, slug_override=chosen_slug)
+            chosen_slug = slug_by_entry_idx.get(entry_idx)
+            parsed, err = validate_row_preflight(
+                row,
+                slug_override=chosen_slug,
+                resolve_dns=not args.dry_run,
+            )
             if err or parsed is None:
                 print(f"[ERRO linha {line_num}] {err}", file=sys.stderr)
                 failed += 1
@@ -739,6 +817,7 @@ def main() -> int:
                 res = subprocess.run(
                     cmd,
                     cwd=ROOT_DIR,
+                    env=child_env,
                     capture_output=True,
                     text=True,
                     timeout=60,

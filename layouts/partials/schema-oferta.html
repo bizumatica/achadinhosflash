@@ -1,81 +1,39 @@
 {{- /* ==========================================================================
-     SCHEMA.ORG (JSON-LD) — ACHADINHOS FLASH (v2)
-     Emite BreadcrumbList (páginas internas) e Product + Offer (/ofertas/<slug>/).
-     Normaliza preço BRL -> decimal com 2 casas para conformidade Schema.org.
+     SCHEMA.ORG (JSON-LD) — ACHADINHOS FLASH (v2.1)
+     Emite exclusivamente Product + Offer para páginas em /ofertas/.
+     Não emite BreadcrumbList (controlado pelo tema para evitar duplicidade).
      ========================================================================== */ -}}
 
-{{- $isOfferPage := and (eq .Kind "page") (hasPrefix .RelPermalink "/ofertas/") -}}
+{{- $isOfferPage := and (eq .Kind "page") (hasPrefix .RelPermalink "/ofertas/") .Permalink -}}
 
-{{- /* 1. BREADCRUMBLIST */ -}}
-{{- if not .IsHome -}}
-  {{- $homeTitle := site.Title | default "Início" -}}
-  {{- $crumbs := slice
-    (dict "@type" "ListItem" "position" 1 "name" "Início" "item" site.Home.Permalink)
-  -}}
-  {{- $pos := 2 -}}
-
-  {{- if $isOfferPage -}}
-    {{- with site.GetPage "/ofertas" -}}
-      {{- if and .Title .Permalink -}}
-        {{- $crumbs = $crumbs | append (dict
-          "@type" "ListItem"
-          "position" $pos
-          "name" (.Title | plainify | strings.TrimSpace)
-          "item" .Permalink
-        ) -}}
-        {{- $pos = add $pos 1 -}}
-      {{- end -}}
-    {{- end -}}
-  {{- end -}}
-
-  {{- $currentName := .Title | plainify | strings.TrimSpace -}}
-  {{- if and (ne $currentName "") .Permalink -}}
-    {{- $crumbs = $crumbs | append (dict
-      "@type" "ListItem"
-      "position" $pos
-      "name" $currentName
-      "item" .Permalink
-    ) -}}
-  {{- end -}}
-
-  {{- if ge (len $crumbs) 2 -}}
-    {{- $breadcrumbSchema := dict
-      "@context" "https://schema.org"
-      "@type" "BreadcrumbList"
-      "itemListElement" $crumbs
-    -}}
-<script type="application/ld+json">
-{{ $breadcrumbSchema | jsonify (dict "indent" "  ") | safeJS }}
-</script>
-  {{- end -}}
-{{- end -}}
-
-{{- /* 2. PRODUCT + OFFER */ -}}
 {{- if $isOfferPage -}}
   {{- $rawPrice := printf "%v" (.Params.preco_por | default "") | strings.TrimSpace -}}
   {{- $numericOnly := replaceRE `[^0-9,.]` "" $rawPrice -}}
   {{- $priceDecimal := "" -}}
 
   {{- if ne $numericOnly "" -}}
-    {{- /* Caso padrão BR: possui vírgula decimal (ex: 1.299,90 ou 199,90) */ -}}
+    {{- /* Caso padrão BR: contém vírgula decimal (ex: 1.299,90 ou 199,90) */ -}}
     {{- if strings.Contains $numericOnly "," -}}
       {{- $parts := split $numericOnly "," -}}
-      {{- $intPart := replaceRE `\.` "" (index $parts 0) -}}
-      {{- $decPart := substr (printf "%s00" (replaceRE `[^0-9]` "" (index $parts 1))) 0 2 -}}
-      {{- if ne $intPart "" -}}
-        {{- $priceDecimal = printf "%s.%s" $intPart $decPart -}}
+      {{- $intRaw := replaceRE `[^0-9]` "" (index $parts 0) -}}
+      {{- $decRaw := replaceRE `[^0-9]` "" (index $parts 1) -}}
+      {{- $decPadded := printf "%s00" $decRaw -}}
+      {{- $decPart := substr $decPadded 0 2 -}}
+      {{- if ne $intRaw "" -}}
+        {{- $priceDecimal = printf "%s.%s" $intRaw $decPart -}}
       {{- end -}}
     {{- else -}}
-      {{- /* Sem vírgula: se termina com .XX (2 dígitos), mantém centavos; senão remove pontos de milhar */ -}}
-      {{- if findRE `\.[0-9]{2}$` $numericOnly -}}
+      {{- /* Sem vírgula: se termina com ponto + 1 a 2 dígitos decimais, preserva; senão trata pontos como milhar */ -}}
+      {{- if findRE `\.[0-9]{1,2}$` $numericOnly -}}
         {{- $lastDot := strings.LastIndex $numericOnly "." -}}
-        {{- $intPart := replaceRE `\.` "" (substr $numericOnly 0 $lastDot) -}}
-        {{- $decPart := substr $numericOnly (add $lastDot 1) 2 -}}
-        {{- if ne $intPart "" -}}
+        {{- $intPart := replaceRE `[^0-9]` "" (substr $numericOnly 0 $lastDot) -}}
+        {{- $decRaw := replaceRE `[^0-9]` "" (substr $numericOnly (add $lastDot 1)) -}}
+        {{- $decPart := substr (printf "%s00" $decRaw) 0 2 -}}
+        {{- if and (ne $intPart "") (ne $decPart "") -}}
           {{- $priceDecimal = printf "%s.%s" $intPart $decPart -}}
         {{- end -}}
       {{- else -}}
-        {{- $intPart := replaceRE `\.` "" $numericOnly -}}
+        {{- $intPart := replaceRE `[^0-9]` "" $numericOnly -}}
         {{- if ne $intPart "" -}}
           {{- $priceDecimal = printf "%s.00" $intPart -}}
         {{- end -}}
@@ -83,40 +41,67 @@
     {{- end -}}
   {{- end -}}
 
+  {{- $isValidPrice := and (ne $priceDecimal "") (ne $priceDecimal "0.00") (ne $priceDecimal "0.0") (ne $priceDecimal "0") -}}
   {{- $productName := .Title | plainify | strings.TrimSpace -}}
-  {{- if and (ne $productName "") (ne $priceDecimal "") (ne $priceDecimal "0.00") -}}
-    {{- $imgURL := "img/logo.svg" | absURL -}}
+
+  {{- if and (ne $productName "") $isValidPrice -}}
+    {{- /* Resolução segura de imagem: feature.webp -> feature* -> logo padrão */ -}}
+    {{- $imgURL := "" -}}
     {{- with .Resources.GetMatch "feature.webp" -}}
-      {{- $imgURL = .Permalink -}}
-    {{- else -}}
+      {{- if .Permalink -}}{{- $imgURL = .Permalink -}}{{- end -}}
+    {{- end -}}
+    {{- if eq $imgURL "" -}}
       {{- with .Resources.GetMatch "feature*" -}}
-        {{- $imgURL = .Permalink -}}
+        {{- if .Permalink -}}{{- $imgURL = .Permalink -}}{{- end -}}
       {{- end -}}
     {{- end -}}
+    {{- if eq $imgURL "" -}}
+      {{- $fallback := "img/logo.svg" | absURL -}}
+      {{- if ne $fallback "" -}}{{- $imgURL = $fallback -}}{{- end -}}
+    {{- end -}}
 
+    {{- /* Loja / marca com fallback seguro */ -}}
     {{- $loja := "Loja Parceira" -}}
     {{- with .Params.stores -}}
-      {{- if gt (len .) 0 -}}
-        {{- $s := printf "%v" (index . 0) | plainify | strings.TrimSpace -}}
+      {{- if reflect.IsSlice . -}}
+        {{- if gt (len .) 0 -}}
+          {{- $s := printf "%v" (index . 0) | plainify | strings.TrimSpace -}}
+          {{- if ne $s "" -}}{{- $loja = $s -}}{{- end -}}
+        {{- end -}}
+      {{- else -}}
+        {{- $s := printf "%v" . | plainify | strings.TrimSpace -}}
         {{- if ne $s "" -}}{{- $loja = $s -}}{{- end -}}
       {{- end -}}
     {{- end -}}
 
+    {{- /* Descrição limpa e limitada a 300 caracteres */ -}}
     {{- $descSource := .Description | default .Summary | default $productName -}}
     {{- $descClean := $descSource | plainify | replaceRE `\s+` " " | strings.TrimSpace | truncate 300 -}}
+    {{- if eq $descClean "" -}}{{- $descClean = $productName -}}{{- end -}}
 
-    {{- $baseTime := .Lastmod -}}
+    {{- /* Data de validade (+7 dias) com fallback seguro caso preco_verificado_em seja inválido */ -}}
+    {{- $baseTime := now -}}
+    {{- with .Lastmod -}}
+      {{- if not .IsZero -}}{{- $baseTime = . -}}{{- end -}}
+    {{- end -}}
     {{- with .Params.preco_verificado_em -}}
-      {{- with try (time.AsTime .) -}}
-        {{- if not .Err -}}{{- $baseTime = .Value -}}{{- end -}}
+      {{- $rawDate := printf "%v" . | strings.TrimSpace -}}
+      {{- if ne $rawDate "" -}}
+        {{- with try (time.AsTime $rawDate) -}}
+          {{- if and (not .Err) (not .Value.IsZero) -}}
+            {{- $baseTime = .Value -}}
+          {{- end -}}
+        {{- end -}}
       {{- end -}}
     {{- end -}}
     {{- $validUntil := ($baseTime.AddDate 0 0 7).Format "2006-01-02" -}}
 
+    {{- /* SKU estável a partir do arquivo ou slug da URL */ -}}
     {{- $sku := "" -}}
     {{- with .File -}}
-      {{- $sku = .ContentBaseName -}}
-    {{- else -}}
+      {{- $sku = .ContentBaseName | strings.TrimSpace -}}
+    {{- end -}}
+    {{- if eq $sku "" -}}
       {{- $sku = path.Base (strings.TrimSuffix "/" .RelPermalink) -}}
     {{- end -}}
 
@@ -136,17 +121,22 @@
       "@type" "Product"
       "name" $productName
       "description" $descClean
-      "image" (slice $imgURL)
       "sku" $sku
       "brand" (dict "@type" "Brand" "name" $loja)
       "offers" $offer
     -}}
 
+    {{- if ne $imgURL "" -}}
+      {{- $product = merge $product (dict "image" (slice $imgURL)) -}}
+    {{- end -}}
+
     {{- with .Params.categories -}}
-      {{- if gt (len .) 0 -}}
-        {{- $cat := printf "%v" (index . 0) | plainify | strings.TrimSpace -}}
-        {{- if ne $cat "" -}}
-          {{- $product = merge $product (dict "category" $cat) -}}
+      {{- if reflect.IsSlice . -}}
+        {{- if gt (len .) 0 -}}
+          {{- $cat := printf "%v" (index . 0) | plainify | strings.TrimSpace -}}
+          {{- if ne $cat "" -}}
+            {{- $product = merge $product (dict "category" $cat) -}}
+          {{- end -}}
         {{- end -}}
       {{- end -}}
     {{- end -}}

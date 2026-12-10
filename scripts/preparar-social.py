@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -59,6 +60,15 @@ def extract_base_url(config_path: Path) -> str:
     return url if url.endswith("/") else f"{url}/"
 
 
+def _unquote_scalar(val: str) -> str:
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+        inner = val[1:-1]
+        if val[0] == '"':
+            inner = inner.replace('\\"', '"').replace("\\\\", "\\")
+        return inner.strip()
+    return val.strip()
+
+
 def parse_frontmatter(markdown_text: str) -> dict[str, Any]:
     lines = markdown_text.splitlines()
     if not lines or lines[0].strip() != "---":
@@ -70,14 +80,29 @@ def parse_frontmatter(markdown_text: str) -> dict[str, Any]:
 
     data: dict[str, Any] = {}
     current_list_key: str | None = None
+    multiline_key: str | None = None
+    multiline_buf: list[str] = []
+
+    def flush_multiline() -> None:
+        nonlocal multiline_key, multiline_buf
+        if multiline_key is not None:
+            data[multiline_key] = " ".join(multiline_buf).strip()
+            multiline_key = None
+            multiline_buf = []
 
     for raw_line in lines[1:end_idx]:
+        if multiline_key is not None:
+            if raw_line.startswith((" ", "\t")) and raw_line.strip():
+                multiline_buf.append(raw_line.strip())
+                continue
+            flush_multiline()
+
         stripped = raw_line.strip()
         if not stripped or stripped.startswith("#"):
             continue
 
         if current_list_key and raw_line.lstrip().startswith("- "):
-            item = raw_line.lstrip()[2:].strip().strip("\"'")
+            item = _unquote_scalar(raw_line.lstrip()[2:].strip())
             if item:
                 data[current_list_key].append(item)
             continue
@@ -90,18 +115,22 @@ def parse_frontmatter(markdown_text: str) -> dict[str, Any]:
         clean_key = key.strip()
         val = re.sub(r"\s+#.*$", "", raw_val.strip()).strip()
 
-        if val == "":
+        if val in (">-", ">", "|-", "|"):
+            multiline_key = clean_key
+            multiline_buf = []
+        elif val == "":
             data[clean_key] = []
             current_list_key = clean_key
         elif val.startswith("[") and val.endswith("]"):
             data[clean_key] = [
-                item.strip().strip("\"'") for item in val[1:-1].split(",") if item.strip()
+                _unquote_scalar(item.strip())
+                for item in val[1:-1].split(",")
+                if item.strip()
             ]
-        elif len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
-            data[clean_key] = val[1:-1]
         else:
-            data[clean_key] = val
+            data[clean_key] = _unquote_scalar(val)
 
+    flush_multiline()
     return data
 
 
@@ -126,7 +155,8 @@ def parse_price_cents(value: Any) -> int | None:
         cleaned = cleaned.replace(",", ".")
 
     try:
-        return round(float(cleaned) * 100)
+        cents = round(float(cleaned) * 100)
+        return cents if 0 < cents <= 100_000_000 else None
     except ValueError:
         return None
 
@@ -137,8 +167,21 @@ def format_brl(cents: int) -> str:
 
 
 def is_valid_http_url(url: str) -> bool:
+    if not url or any(ch.isspace() for ch in url):
+        return False
     parsed = urllib.parse.urlparse(url)
-    return parsed.scheme in ("http", "https") and bool(parsed.netloc)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return False
+    if parsed.username or parsed.password:
+        return False
+    host = parsed.hostname.lower().strip(".")
+    if host in ("localhost", "ip6-localhost") or host.endswith((".local", ".internal")):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+        return not (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved)
+    except ValueError:
+        return "." in host
 
 
 def load_json_dict(path: Path, default: dict[str, Any], required_key: str) -> dict[str, Any]:
@@ -176,8 +219,12 @@ def find_state_entry(
     if slug in state_offers and isinstance(state_offers[slug], dict):
         return slug, state_offers[slug]
     if produto_id:
+        target_id = produto_id.strip().upper()
         for existing_slug, entry in state_offers.items():
-            if isinstance(entry, dict) and entry.get("produto_id") == produto_id:
+            if not isinstance(entry, dict):
+                continue
+            existing_id = str(entry.get("produto_id") or "").strip().upper()
+            if existing_id and existing_id == target_id:
                 return existing_slug, entry
     return None, None
 
@@ -215,17 +262,33 @@ def _build_hashtags(tags: list[str]) -> str:
     return " ".join(dict.fromkeys(["#achadinhos", "#ofertas", "#promocao", *cleaned]))
 
 
+def truncate_clean(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    cut = text[: max(1, limit - 1)].rstrip()
+    if " " in cut:
+        cut = cut.rsplit(" ", 1)[0].rstrip()
+    return f"{cut}…"
+
+
 def find_bundle_image(bundle: Path, fm_image: Any) -> Path | None:
+    if not bundle.is_dir():
+        return None
+    bundle_resolved = bundle.resolve()
     if fm_image:
         candidate = (bundle / str(fm_image).lstrip("./")).resolve()
-        if candidate.is_file() and bundle.resolve() in candidate.parents:
+        if (
+            candidate.is_file()
+            and bundle_resolved in candidate.parents
+            and candidate.stat().st_size > 0
+        ):
             return candidate
     for ext in PREFERRED_IMAGE_EXTENSIONS:
         for p in sorted(bundle.iterdir()):
-            if p.is_file() and p.suffix.lower() == ext:
+            if p.is_file() and p.suffix.lower() == ext and p.stat().st_size > 0:
                 return p
     for p in sorted(bundle.iterdir()):
-        if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS:
+        if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS and p.stat().st_size > 0:
             return p
     return None
 
@@ -243,6 +306,23 @@ def build_social_payload(offer: dict[str, Any], reason: str) -> dict[str, Any]:
     cupom_line = f"\nCupom: {cupom}" if cupom else ""
     cupom_inline = f" | Cupom: {cupom}" if cupom else ""
 
+    pin_title = truncate_clean(f"{prefix}{title} por {price}{store_tag}", PINTEREST_TITLE_LIMIT)
+    pin_desc = truncate_clean(
+        f"{prefix}{title} por {price}{store_tag}.{cupom_line}\n{disclaimer}\n{hashtags}",
+        PINTEREST_DESC_LIMIT,
+    )
+    ig_caption = truncate_clean(
+        f"{prefix}Achado verificado{store_tag}: {title}\n"
+        f"Por: {price}{cupom_line}\n"
+        f"Link na bio / destaques.\n\n"
+        f"{disclaimer}\n{hashtags}",
+        SOCIAL_CAPTION_LIMIT,
+    )
+    tt_caption = truncate_clean(
+        f"{prefix}{title} por {price}{cupom_inline}. {disclaimer} {hashtags}",
+        SOCIAL_CAPTION_LIMIT,
+    )
+
     return {
         "slug": offer["slug"],
         "produto_id": offer["produto_id"],
@@ -253,27 +333,16 @@ def build_social_payload(offer: dict[str, Any], reason: str) -> dict[str, Any]:
         "image_path": offer["image_path"],
         "prepared_at": datetime.now(timezone.utc).isoformat(),
         "pinterest": {
-            "title": f"{prefix}{title} por {price}{store_tag}"[:PINTEREST_TITLE_LIMIT],
-            "description": (
-                f"{prefix}{title} por {price}{store_tag}.{cupom_line}\n"
-                f"{disclaimer}\n{hashtags}"
-            )[:PINTEREST_DESC_LIMIT],
+            "title": pin_title,
+            "description": pin_desc,
             "link": offer["site_url"],
         },
         "instagram": {
-            "caption": (
-                f"{prefix}Achado verificado{store_tag}: {title}\n"
-                f"Por: {price}{cupom_line}\n"
-                f"Link na bio / destaques.\n\n"
-                f"{disclaimer}\n{hashtags}"
-            )[:SOCIAL_CAPTION_LIMIT],
+            "caption": ig_caption,
         },
         "tiktok": {
-            "hook": f"{prefix}Olha esse preço{store_tag}: {price}!",
-            "caption": (
-                f"{prefix}{title} por {price}{cupom_inline}. "
-                f"{disclaimer} {hashtags}"
-            )[:SOCIAL_CAPTION_LIMIT],
+            "hook": truncate_clean(f"{prefix}Olha esse preço{store_tag}: {price}!", 150),
+            "caption": tt_caption,
         },
     }
 
@@ -294,7 +363,7 @@ def _load_offer(
         print(f"[AVISO] Falha ao ler '{index_md}': {exc}", file=sys.stderr)
         return None
 
-    if str(fm.get("draft", "")).strip().lower() == "true":
+    if str(fm.get("draft", "")).strip().lower() != "false":
         return None
 
     price_cents = parse_price_cents(fm.get("preco_por"))
@@ -309,16 +378,20 @@ def _load_offer(
     rel_img: str | None = None
     if img is not None:
         try:
-            rel_img = (Path("content/ofertas") / img.relative_to(content_root.resolve())).as_posix()
+            rel_img = img.resolve().relative_to(Path.cwd().resolve()).as_posix()
         except ValueError:
-            rel_img = img.as_posix()
+            try:
+                rel_img = (Path(content_root.name) / img.relative_to(content_root.resolve())).as_posix()
+            except ValueError:
+                rel_img = img.as_posix()
 
     stores = fm.get("stores") if isinstance(fm.get("stores"), list) else []
     tags = fm.get("tags") if isinstance(fm.get("tags"), list) else []
+    prod_id_raw = str(fm.get("produto_id") or "").strip()
 
     return {
         "slug": slug,
-        "produto_id": str(fm.get("produto_id") or "").strip() or None,
+        "produto_id": prod_id_raw.upper() if prod_id_raw else None,
         "title": str(fm.get("title") or slug.replace("-", " ").title()).strip(),
         "price_cents": price_cents,
         "cupom": str(fm.get("cupom") or "").strip(),
@@ -348,7 +421,7 @@ def main() -> int:
     queue_path = Path(args.queue_file)
     try:
         base_url = extract_base_url(Path(args.config_file))
-        state = load_json_dict(state_path, {"version": 1, "offers": {}}, "offers")
+        state = load_json_dict(state_path, {"version": 1, "meta": {}, "offers": {}}, "offers")
         queue = load_json_dict(queue_path, {"version": 1, "items": {}}, "items")
     except RuntimeError as exc:
         print(f"Erro: {exc}", file=sys.stderr)

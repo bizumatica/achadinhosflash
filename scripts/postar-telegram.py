@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Publica ofertas elegíveis do Hugo no Telegram com janela diária, cadência e 1 alerta de queda."""
+"""Publica ofertas elegíveis do Hugo no Telegram com janela diária, cadência e 1 alerta de queda (v2)."""
 
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+import fcntl
 import html
 import json
 import math
@@ -12,7 +14,8 @@ import os
 from pathlib import Path
 import re
 import sys
-from typing import Any
+import time
+from typing import Any, Iterator
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -21,6 +24,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
 CAPTION_LIMIT = 1024
+MAX_TELEGRAM_PHOTO_BYTES = 10 * 1024 * 1024  # 10 MB (limite oficial Telegram sendPhoto)
 IMAGE_EXTENSIONS = (".webp", ".jpg", ".jpeg", ".png", ".avif")
 PREFERRED_IMAGE_EXTENSIONS = IMAGE_EXTENSIONS[:-1]
 MIME_TYPES = {
@@ -30,6 +34,12 @@ MIME_TYPES = {
     ".png": "image/png",
     ".avif": "image/avif",
 }
+
+
+def redact_token(text: str, token: str) -> str:
+    if not token:
+        return text
+    return text.replace(token, "***REDACTED***")
 
 
 def get_timezone(tz_name: str) -> ZoneInfo | timezone:
@@ -79,7 +89,7 @@ def parse_args() -> argparse.Namespace:
         "--limit",
         type=int,
         default=1,
-        help="Máximo de envios por execução do script (padrão: 1 para cadência natural via cron).",
+        help="Máximo de envios por execução do script (padrão: 1).",
     )
     parser.add_argument(
         "--start-hour",
@@ -124,24 +134,47 @@ def parse_args() -> argparse.Namespace:
 
 
 def extract_base_url(config_path: Path) -> str:
-    fallback = "https://example.com/"
-    if not config_path.exists():
-        return fallback
+    if not config_path.is_file():
+        raise FileNotFoundError(
+            f"Arquivo de configuração do Hugo não encontrado: '{config_path}'."
+        )
 
     try:
         content = config_path.read_text(encoding="utf-8")
     except OSError as exc:
-        print(f"[AVISO] Falha ao ler '{config_path}': {exc}", file=sys.stderr)
-        return fallback
+        raise RuntimeError(f"Falha ao ler '{config_path}': {exc}") from exc
 
     match = re.search(r'^\s*baseURL\s*=\s*[\'"]([^\'"]+)[\'"]', content, re.MULTILINE)
     if not match:
-        return fallback
+        raise RuntimeError(f"baseURL não encontrado em '{config_path}'.")
 
     url = match.group(1).strip()
-    if not url:
-        return fallback
+    if not is_valid_telegram_url(url):
+        raise RuntimeError(f"baseURL inválido em '{config_path}': '{url}'.")
+
     return url if url.endswith("/") else f"{url}/"
+
+
+def _strip_unquoted_comment(raw_val: str) -> str:
+    val = raw_val.strip()
+    if not val:
+        return ""
+    if val[0] in ('"', "'"):
+        quote = val[0]
+        escaped = False
+        for idx in range(1, len(val)):
+            ch = val[idx]
+            if escaped:
+                escaped = False
+                continue
+            if ch == "\\":
+                escaped = True
+                continue
+            if ch == quote:
+                return val[1:idx]
+        return val.strip(quote)
+    # Remove comentário inline fora de aspas (ex.: false # prod)
+    return re.split(r"\s+#", val, maxsplit=1)[0].strip()
 
 
 def extract_frontmatter(markdown_text: str) -> dict[str, Any]:
@@ -163,14 +196,14 @@ def extract_frontmatter(markdown_text: str) -> dict[str, Any]:
     sep = ":" if delimiter == "---" else "="
     data: dict[str, Any] = {}
     for raw_line in lines[1:end_idx]:
+        # Ignora linhas indentadas de listas/objetos aninhados para não sobrescrever chaves de topo
+        if raw_line.startswith((" ", "\t")):
+            continue
         line = raw_line.strip()
         if not line or line.startswith("#") or sep not in line:
             continue
         key, raw_val = line.split(sep, 1)
-        val = raw_val.strip()
-        if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
-            val = val[1:-1]
-        data[key.strip()] = val
+        data[key.strip()] = _strip_unquoted_comment(raw_val)
     return data
 
 
@@ -193,6 +226,8 @@ def parse_price_to_cents(value: Any) -> int | None:
     if isinstance(value, int):
         return value * 100
     if isinstance(value, float):
+        if not math.isfinite(value):
+            return None
         return round(value * 100)
 
     cleaned = re.sub(r"[^\d,\.]", "", str(value).strip())
@@ -206,11 +241,23 @@ def parse_price_to_cents(value: Any) -> int | None:
             cleaned = cleaned.replace(",", "")
     elif "," in cleaned:
         cleaned = cleaned.replace(",", ".")
+    elif "." in cleaned:
+        # Se termina com .XX (1 ou 2 dígitos), trata como decimal; senão trata pontos como milhar (ex: 1.299)
+        if re.search(r"\.\d{1,2}$", cleaned):
+            last_dot = cleaned.rfind(".")
+            int_part = cleaned[:last_dot].replace(".", "")
+            dec_part = cleaned[last_dot + 1 :]
+            cleaned = f"{int_part}.{dec_part}"
+        else:
+            cleaned = cleaned.replace(".", "")
 
     try:
-        return round(float(cleaned) * 100)
+        numeric = float(cleaned)
     except ValueError:
         return None
+    if not math.isfinite(numeric):
+        return None
+    return round(numeric * 100)
 
 
 def format_brl(cents: int) -> str:
@@ -339,7 +386,6 @@ def should_post(
     if not prev_state or prev_state.get("telegram_message_id") is None:
         return True, "nova_oferta"
 
-    # Garante no máximo 1 alerta de queda de preço por oferta.
     if parse_bool(prev_state.get("price_drop_alert_sent"), default=False):
         return False, "alerta_queda_ja_enviado"
 
@@ -447,7 +493,6 @@ def build_caption(offer: dict[str, Any], reason: str) -> str:
         if len(candidate) <= CAPTION_LIMIT:
             return candidate
 
-    # Fallback seguro sem tags HTML abertas caso a URL seja muito longa.
     price_now = format_brl(offer["price_cents"])
     plain_fallback = f"🔥 Oferta\nPor: {price_now}\n{offer['primary_url']}"
     return html.escape(plain_fallback[:CAPTION_LIMIT])
@@ -462,9 +507,20 @@ def build_reply_markup(url: str) -> str | None:
     )
 
 
+def _sanitize_filename(name: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", name)
+    return cleaned[:100] or "image.webp"
+
+
 def build_multipart_photo(
     chat_id: str, caption: str, reply_markup: str | None, image_path: Path
 ) -> tuple[bytes, str]:
+    file_size = image_path.stat().st_size
+    if file_size <= 0 or file_size > MAX_TELEGRAM_PHOTO_BYTES:
+        raise RuntimeError(
+            f"Imagem '{image_path.name}' fora do limite permitido ({file_size} bytes)."
+        )
+
     boundary = f"----AchadinhosFlashBoundary{uuid.uuid4().hex}"
     crlf = "\r\n"
 
@@ -484,10 +540,11 @@ def build_multipart_photo(
             f"{value}{crlf}".encode("utf-8")
         )
 
+    safe_filename = _sanitize_filename(image_path.name)
     mime_type = MIME_TYPES.get(image_path.suffix.lower(), "application/octet-stream")
     body.extend(
         f"--{boundary}{crlf}"
-        f'Content-Disposition: form-data; name="photo"; filename="{image_path.name}"{crlf}'
+        f'Content-Disposition: form-data; name="photo"; filename="{safe_filename}"{crlf}'
         f"Content-Type: {mime_type}{crlf}{crlf}".encode("utf-8")
     )
     body.extend(image_path.read_bytes())
@@ -498,25 +555,51 @@ def build_multipart_photo(
 
 def telegram_post(token: str, method: str, payload: bytes, content_type: str) -> int:
     api_url = f"https://api.telegram.org/bot{token}/{method}"
-    req = urllib.request.Request(
-        api_url,
-        data=payload,
-        headers={"Content-Type": content_type},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            raw_body = resp.read().decode("utf-8")
-    except urllib.error.HTTPError as exc:
-        err_body = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"Telegram HTTP {exc.code} em {method}: {err_body}") from exc
-    except urllib.error.URLError as exc:
-        raise RuntimeError(f"Falha de rede ao chamar Telegram ({method}): {exc.reason}") from exc
+    max_attempts = 2
 
-    parsed = json.loads(raw_body)
-    if not parsed.get("ok"):
-        raise RuntimeError(f"Resposta Telegram ok=false em {method}: {parsed}")
-    return int(parsed["result"]["message_id"])
+    for attempt in range(1, max_attempts + 1):
+        req = urllib.request.Request(
+            api_url,
+            data=payload,
+            headers={"Content-Type": content_type},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                raw_body = resp.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as exc:
+            err_body = redact_token(exc.read().decode("utf-8", errors="replace"), token)
+            if exc.code == 429 and attempt < max_attempts:
+                retry_after = 3
+                try:
+                    retry_after = min(
+                        30, int(json.loads(err_body).get("parameters", {}).get("retry_after", 3))
+                    )
+                except (ValueError, TypeError, json.JSONDecodeError):
+                    pass
+                time.sleep(max(1, retry_after))
+                continue
+            raise RuntimeError(f"Telegram HTTP {exc.code} em {method}: {err_body}") from None
+        except urllib.error.URLError as exc:
+            reason = redact_token(str(exc.reason), token)
+            raise RuntimeError(f"Falha de rede ao chamar Telegram ({method}): {reason}") from None
+
+        try:
+            parsed = json.loads(raw_body)
+        except json.JSONDecodeError as exc:
+            raise RuntimeError(
+                f"Resposta inválida (não-JSON) do Telegram em {method}: {exc}"
+            ) from None
+
+        if not isinstance(parsed, dict) or not parsed.get("ok"):
+            raise RuntimeError(f"Resposta Telegram ok=false em {method}: {parsed}")
+
+        result = parsed.get("result")
+        if not isinstance(result, dict) or "message_id" not in result:
+            raise RuntimeError(f"Resposta Telegram sem message_id em {method}: {parsed}")
+        return int(result["message_id"])
+
+    raise RuntimeError(f"Falha inesperada ao chamar Telegram ({method}).")
 
 
 def send_text_message(token: str, chat_id: str, text: str, reply_markup: str | None) -> int:
@@ -552,6 +635,18 @@ def send_offer(token: str, chat_id: str, offer: dict[str, Any], reason: str) -> 
     return send_text_message(token, chat_id, caption, reply_markup)
 
 
+@contextmanager
+def state_file_lock(state_path: Path) -> Iterator[None]:
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = state_path.parent / f".{state_path.name}.lock"
+    with lock_path.open("a+", encoding="utf-8") as lock_fp:
+        fcntl.flock(lock_fp.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_fp.fileno(), fcntl.LOCK_UN)
+
+
 def load_state(state_path: Path) -> dict[str, Any]:
     if not state_path.exists():
         return {"version": 1, "meta": {}, "offers": {}}
@@ -565,6 +660,7 @@ def load_state(state_path: Path) -> dict[str, Any]:
         raise RuntimeError(f"Estrutura inválida no arquivo de estado '{state_path}'.")
     if not isinstance(data.get("meta"), dict):
         data["meta"] = {}
+    data.setdefault("version", 1)
     return data
 
 
@@ -636,8 +732,8 @@ def main() -> int:
     if args.min_interval_minutes < 0:
         print("Erro: --min-interval-minutes não pode ser negativo.", file=sys.stderr)
         return 1
-    if args.min_drop_percent < 0:
-        print("Erro: --min-drop-percent não pode ser negativo.", file=sys.stderr)
+    if not math.isfinite(args.min_drop_percent) or args.min_drop_percent < 0:
+        print("Erro: --min-drop-percent deve ser um número finito >= 0.", file=sys.stderr)
         return 1
 
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
@@ -657,74 +753,80 @@ def main() -> int:
     try:
         base_url = extract_base_url(Path(args.config_file))
         offers = load_offers(Path(args.content_dir), base_url, args.slug)
-        state = load_state(state_path)
     except (FileNotFoundError, RuntimeError) as exc:
         print(f"Erro: {exc}", file=sys.stderr)
         return 1
 
-    if not args.ignore_schedule and not is_within_daily_window(now_local, start_hour, end_hour):
-        print(
-            f"Fora da janela diária ({start_hour:02d}h–{end_hour:02d}h em {args.timezone}; "
-            f"agora {now_local.strftime('%H:%M')}). Nenhum envio realizado."
-        )
-        return 0
-
-    if not args.ignore_schedule and args.min_interval_minutes > 0:
-        last_post = get_last_global_post_time(state)
-        if last_post is not None:
-            elapsed = now_utc - last_post
-            min_delta = timedelta(minutes=args.min_interval_minutes)
-            if elapsed < min_delta:
-                wait_min = max(1, math.ceil((min_delta - elapsed).total_seconds() / 60))
-                print(
-                    f"Intervalo mínimo ({args.min_interval_minutes} min) ainda não atingido "
-                    f"(aguarde ~{wait_min} min). Nenhum envio realizado."
-                )
-                return 0
-
-    state_offers: dict[str, Any] = state["offers"]
-    eligible_queue: list[tuple[dict[str, Any], str | None, dict[str, Any] | None, str]] = []
-    for offer in offers:
-        slug = offer["slug"]
-        prev_slug, prev = find_previous_state(state_offers, slug, offer["produto_id"])
-        eligible, reason = should_post(offer, prev, args.min_drop_percent)
-        if eligible:
-            eligible_queue.append((offer, prev_slug, prev, reason))
-
-    if not eligible_queue:
-        print("Concluído. Envios processados: 0 (sem novas ofertas ou quedas elegíveis).")
-        return 0
-
-    sent_count = 0
-    for offer, prev_slug, prev, reason in eligible_queue[: args.limit]:
-        slug = offer["slug"]
-        if args.dry_run:
-            print(f"[DRY-RUN] slug={slug} motivo={reason} url={offer['primary_url']}")
-            print(build_caption(offer, reason))
-            print("-" * 40)
-            sent_count += 1
-            continue
-
-        posted_at_iso = datetime.now(timezone.utc).isoformat()
+    with state_file_lock(state_path):
         try:
-            message_id = send_offer(token, chat_id, offer, reason)
-            _record_publication(
-                state_offers,
-                state_path,
-                state,
-                offer,
-                prev_slug,
-                prev,
-                message_id,
-                reason,
-                posted_at_iso,
-            )
+            state = load_state(state_path)
         except RuntimeError as exc:
-            print(f"[ERRO] Falha ao processar '{slug}': {exc}", file=sys.stderr)
+            print(f"Erro: {exc}", file=sys.stderr)
             return 1
 
-        print(f"[OK] slug={slug} message_id={message_id} motivo={reason}")
-        sent_count += 1
+        if not args.ignore_schedule and not is_within_daily_window(now_local, start_hour, end_hour):
+            print(
+                f"Fora da janela diária ({start_hour:02d}h–{end_hour:02d}h em {args.timezone}; "
+                f"agora {now_local.strftime('%H:%M')}). Nenhum envio realizado."
+            )
+            return 0
+
+        if not args.ignore_schedule and args.min_interval_minutes > 0:
+            last_post = get_last_global_post_time(state)
+            if last_post is not None:
+                elapsed = now_utc - last_post
+                min_delta = timedelta(minutes=args.min_interval_minutes)
+                if elapsed < min_delta:
+                    wait_min = max(1, math.ceil((min_delta - elapsed).total_seconds() / 60))
+                    print(
+                        f"Intervalo mínimo ({args.min_interval_minutes} min) ainda não atingido "
+                        f"(aguarde ~{wait_min} min). Nenhum envio realizado."
+                    )
+                    return 0
+
+        state_offers: dict[str, Any] = state["offers"]
+        eligible_queue: list[tuple[dict[str, Any], str | None, dict[str, Any] | None, str]] = []
+        for offer in offers:
+            slug = offer["slug"]
+            prev_slug, prev = find_previous_state(state_offers, slug, offer["produto_id"])
+            eligible, reason = should_post(offer, prev, args.min_drop_percent)
+            if eligible:
+                eligible_queue.append((offer, prev_slug, prev, reason))
+
+        if not eligible_queue:
+            print("Concluído. Envios processados: 0 (sem novas ofertas ou quedas elegíveis).")
+            return 0
+
+        sent_count = 0
+        for offer, prev_slug, prev, reason in eligible_queue[: args.limit]:
+            slug = offer["slug"]
+            if args.dry_run:
+                print(f"[DRY-RUN] slug={slug} motivo={reason} url={offer['primary_url']}")
+                print(build_caption(offer, reason))
+                print("-" * 40)
+                sent_count += 1
+                continue
+
+            posted_at_iso = datetime.now(timezone.utc).isoformat()
+            try:
+                message_id = send_offer(token, chat_id, offer, reason)
+                _record_publication(
+                    state_offers,
+                    state_path,
+                    state,
+                    offer,
+                    prev_slug,
+                    prev,
+                    message_id,
+                    reason,
+                    posted_at_iso,
+                )
+            except RuntimeError as exc:
+                print(f"[ERRO] Falha ao processar '{slug}': {exc}", file=sys.stderr)
+                return 1
+
+            print(f"[OK] slug={slug} message_id={message_id} motivo={reason}")
+            sent_count += 1
 
     print(
         f"Concluído. Envios processados: {sent_count} "

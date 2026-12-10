@@ -7,12 +7,12 @@
 #
 # FORMA DE USO:
 #   1) Criar nova oferta (interativo, gera rascunho draft: true para revisão):
-#      ./scripts/nova-oferta.sh
+#      ./scripts/nova-oferta.sh [--no-ai]
 #
 #   2) Criar oferta via linha de comando (usado pelo scripts/importar-garimpo.py):
 #      ./scripts/nova-oferta.sh --batch-item --titulo "..." --loja "..." \
 #        --categoria "..." --tags "..." --preco-por "R$ 99,90" \
-#        --link "https://..." --imagem "https://..."
+#        --link "https://..." --imagem "https://..." [--slug "..."] [--no-ai]
 #
 #   3) Auditar ofertas e taxonomias (executado no CI / validar-build.sh):
 #      ./scripts/nova-oferta.sh --check
@@ -37,6 +37,23 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
+
+usage() {
+  cat <<'EOF'
+Uso:
+  ./scripts/nova-oferta.sh [--no-ai]
+  ./scripts/nova-oferta.sh --check
+  ./scripts/nova-oferta.sh --batch-item --titulo "..." --loja "..." --categoria "..." \
+    --preco-por "R$ 99,90" --link "https://..." --imagem "https://..." \
+    [--slug "..."] [--tags "..."] [--preco-de "..."] [--cupom "..."] \
+    [--produto-id "..."] [--no-sync] [--no-ai]
+EOF
+}
+
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  usage
+  exit 0
+fi
 
 for cmd in curl python3 file; do
   if ! command -v "$cmd" >/dev/null 2>&1; then
@@ -98,6 +115,7 @@ placeholder_phrases = [
 ]
 
 FRONTMATTER_RE = re.compile(r"\A---\s*\r?\n(.*?)\r?\n---(?:\r?\n|$)(.*)\Z", re.DOTALL)
+SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 BRL_PRICE_RE = re.compile(r"^R\$\s*(?:0|[1-9]\d{0,2}(?:\.\d{3})*),\d{2}$")
 ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$")
 AMAZON_ID_RE = re.compile(r"^[A-Z0-9]{9,10}$", re.IGNORECASE)
@@ -129,7 +147,18 @@ def split_front_matter(content: str) -> tuple[str | None, str]:
 
 def get_scalar(fm: str, key: str) -> str:
     m = re.search(rf"(?mi)^{re.escape(key)}:\s*(.+)$", fm)
-    return clean_scalar(m.group(1)) if m else ""
+    if not m:
+        return ""
+    first = m.group(1).strip()
+    if first in (">-", ">", "|-", "|"):
+        m_block = re.search(
+            rf"(?ms)^{re.escape(key)}:\s*[>|]-?\s*\r?\n((?:[ \t]+.*\r?\n?)+)",
+            fm,
+        )
+        if m_block:
+            return " ".join(ln.strip() for ln in m_block.group(1).splitlines() if ln.strip())
+        return ""
+    return clean_scalar(first)
 
 
 def get_list(fm: str, key: str) -> list[str]:
@@ -168,11 +197,16 @@ def brl_to_cents(preco_str: str) -> int:
 
 
 errors: list[str] = []
+seen_products: dict[tuple[str, str], str] = {}
 published_count = 0
 
 for filepath in files:
     bundle_dir = filepath.parent
+    slug = bundle_dir.name
     rel_path = os.path.relpath(filepath)
+
+    if not SLUG_RE.match(slug):
+        errors.append(f"[{rel_path}] Nome de diretório/slug inválido: '{slug}'.")
 
     try:
         content = filepath.read_text(encoding="utf-8")
@@ -212,6 +246,14 @@ for filepath in files:
                 f"[{rel_path}] 'produto_id' inválido para Amazon "
                 f"(esperado código/ASIN de 9 ou 10 caracteres, recebido '{produto_id}')."
             )
+        if stores:
+            key = (stores[0], produto_id.upper())
+            if key in seen_products:
+                errors.append(
+                    f"[{rel_path}] Produto duplicado ({stores[0]} / {produto_id}) já cadastrado em '{seen_products[key]}'."
+                )
+            else:
+                seen_products[key] = slug
 
     sync_val = get_scalar(fm, "sync_preco").lower()
     if sync_val and sync_val not in ("true", "false"):
@@ -276,13 +318,13 @@ for filepath in files:
         if phrase in body:
             errors.append(f"[{rel_path}] Texto-modelo detectado no corpo: '{phrase}...'.")
 
-    has_feature = any(
-        (bundle_dir / f"feature.{ext}").is_file()
-        for ext in ("webp", "jpg", "jpeg", "png")
-    )
-    if not has_feature:
+    valid_features = [
+        p for p in (bundle_dir / f"feature.{ext}" for ext in ("webp", "jpg", "jpeg", "png"))
+        if p.is_file() and p.stat().st_size > 0
+    ]
+    if not valid_features:
         errors.append(
-            f"[{rel_path}] Imagem de capa 'feature.webp' (ou jpg/png) ausente na pasta."
+            f"[{rel_path}] Imagem de capa 'feature.webp' (ou jpg/png) ausente ou vazia na pasta."
         )
 
 if errors:
@@ -298,14 +340,6 @@ PYEOF
 # ------------------------------------------------------------------------------
 # FUNÇÕES AUXILIARES DE SANITIZAÇÃO E VALIDAÇÃO
 # ------------------------------------------------------------------------------
-slugify() {
-  python3 -c '
-import sys, unicodedata, re
-text = unicodedata.normalize("NFKD", sys.argv[1]).encode("ascii", "ignore").decode("ascii")
-print(re.sub(r"[^a-zA-Z0-9]+", "-", text).strip("-").lower())
-' "$1"
-}
-
 trim() {
   local s="$1"
   s="${s//$'\r'/}"
@@ -343,45 +377,6 @@ price_to_cents_bash() {
   printf '%d' "$((10#${digits:-0}))"
 }
 
-normalize_store() {
-  local key
-  key=$(python3 -c '
-import sys, unicodedata
-s = unicodedata.normalize("NFKD", sys.argv[1]).encode("ascii", "ignore").decode("ascii")
-print(s.strip().lower())
-' "$1")
-  case "$key" in
-    1|amazon*)                        printf 'Amazon' ;;
-    2|"mercado livre"|ml|mercadolivre) printf 'Mercado Livre' ;;
-    3|shopee*)                        printf 'Shopee' ;;
-    4|aliexpress*)                    printf 'AliExpress' ;;
-    5|magalu*|magazine*)              printf 'Magalu' ;;
-    6|awin*)                          printf 'Awin' ;;
-    *) return 1 ;;
-  esac
-}
-
-normalize_category() {
-  local key
-  key=$(python3 -c '
-import sys, unicodedata
-s = unicodedata.normalize("NFKD", sys.argv[1]).encode("ascii", "ignore").decode("ascii")
-print(s.strip().lower())
-' "$1")
-  case "$key" in
-    1|casa*)                  printf 'Casa e Cozinha' ;;
-    2|celular*|eletronic*)    printf 'Celulares e Eletrônicos' ;;
-    3|informatic*|gamer*)     printf 'Informática e Gamer' ;;
-    4|ferrament*|automotiv*)  printf 'Ferramentas e Automotivo' ;;
-    5|beleza*|cuidado*)       printf 'Beleza e Cuidados Pessoais' ;;
-    6|moda*|vest*)            printf 'Moda e Vestuário' ;;
-    7|esporte*|saude*)        printf 'Esporte e Saúde' ;;
-    8|papelaria*|livro*)      printf 'Papelaria e Livros' ;;
-    9|mercado*|alimentos*)    printf 'Mercado e Alimentos' ;;
-    *) return 1 ;;
-  esac
-}
-
 require_flag_arg() {
   local flag="$1"
   local remaining="$2"
@@ -391,11 +386,73 @@ require_flag_arg() {
   fi
 }
 
+validate_safe_public_url() {
+  local label="$1"
+  local url="$2"
+  python3 - "$label" "$url" <<'PYEOF'
+import ipaddress
+import socket
+import sys
+import urllib.parse
+
+label, url = sys.argv[1], sys.argv[2]
+if not url or any(ch.isspace() for ch in url):
+    print(f"❌ '{label}' contém espaços ou está vazio.", file=sys.stderr)
+    sys.exit(1)
+
+parsed = urllib.parse.urlparse(url)
+if parsed.scheme not in ("http", "https") or not parsed.hostname:
+    print(f"❌ '{label}' deve usar http:// ou https:// com host válido.", file=sys.stderr)
+    sys.exit(1)
+
+if parsed.username or parsed.password:
+    print(f"❌ '{label}' não pode conter credenciais na URL.", file=sys.stderr)
+    sys.exit(1)
+
+host = parsed.hostname.lower().strip(".")
+if host in ("localhost", "ip6-localhost") or host.endswith((".local", ".internal", ".localhost")):
+    print(f"❌ '{label}' aponta para host local/interno não permitido ({host}).", file=sys.stderr)
+    sys.exit(1)
+
+def is_forbidden(ip_str: str) -> bool:
+    ip = ipaddress.ip_address(ip_str)
+    return (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    )
+
+try:
+    if is_forbidden(host):
+        print(f"❌ '{label}' aponta para IP privado/reservado ({host}).", file=sys.stderr)
+        sys.exit(1)
+    sys.exit(0)
+except ValueError:
+    if "." not in host:
+        print(f"❌ '{label}' com domínio inválido ({host}).", file=sys.stderr)
+        sys.exit(1)
+
+try:
+    infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+    for info in infos:
+        if is_forbidden(info[4][0]):
+            print(f"❌ '{label}' resolve para IP privado/reservado ({host}).", file=sys.stderr)
+            sys.exit(1)
+except (socket.gaierror, ValueError, OSError):
+    pass
+PYEOF
+}
+
 # ------------------------------------------------------------------------------
 # PARSE DE MODOS CLI (--check | --batch-item | interativo)
 # ------------------------------------------------------------------------------
 BATCH_MODE=0
 DISABLE_SYNC=0
+NO_AI=0
+SLUG_RAW=""
 TITULO_RAW=""
 LOJA_RAW=""
 CAT_RAW=""
@@ -415,6 +472,7 @@ elif [[ "${1:-}" == "--batch-item" ]]; then
   shift
   while [[ $# -gt 0 ]]; do
     case "$1" in
+      --slug)       require_flag_arg "$1" $#; SLUG_RAW="$2"; shift 2 ;;
       --titulo)     require_flag_arg "$1" $#; TITULO_RAW="$2"; shift 2 ;;
       --loja)       require_flag_arg "$1" $#; LOJA_RAW="$2"; shift 2 ;;
       --categoria)  require_flag_arg "$1" $#; CAT_RAW="$2"; shift 2 ;;
@@ -426,14 +484,22 @@ elif [[ "${1:-}" == "--batch-item" ]]; then
       --produto-id) require_flag_arg "$1" $#; PROD_ID_RAW="$2"; shift 2 ;;
       --imagem)     require_flag_arg "$1" $#; IMAGEM_RAW="$2"; shift 2 ;;
       --no-sync)    DISABLE_SYNC=1; shift ;;
+      --no-ai)      NO_AI=1; shift ;;
       *)
         echo "❌ Flag desconhecida em --batch-item: '$1'." >&2
         exit 1
         ;;
     esac
   done
+elif [[ "${1:-}" == "--no-ai" ]]; then
+  NO_AI=1
+  shift
+  if [[ -n "${1:-}" ]]; then
+    echo "❌ Argumento desconhecido: '$1'." >&2
+    exit 1
+  fi
 elif [[ -n "${1:-}" ]]; then
-  echo "❌ Argumento desconhecido: '$1'. Use './scripts/nova-oferta.sh', '--check' ou '--batch-item'." >&2
+  echo "❌ Argumento desconhecido: '$1'. Use './scripts/nova-oferta.sh', '--check', '--batch-item' ou '--help'." >&2
   exit 1
 fi
 
@@ -448,18 +514,6 @@ fi
 TITULO=$(trim "$TITULO_RAW")
 require_non_empty "Título" "$TITULO"
 
-SLUG=$(slugify "$TITULO")
-if [[ -z "$SLUG" || ! "$SLUG" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
-  echo "❌ Não foi possível gerar um slug válido a partir do título." >&2
-  exit 1
-fi
-
-DEST_DIR="$BASE_DIR/$SLUG"
-if [[ -e "$DEST_DIR" ]]; then
-  echo "❌ Já existe uma oferta em '$DEST_DIR'." >&2
-  exit 1
-fi
-
 if [[ "$BATCH_MODE" == "0" ]]; then
   echo ""
   echo "Lojas oficiais:"
@@ -470,13 +524,7 @@ if [[ "$BATCH_MODE" == "0" ]]; then
   echo "  5) Magalu"
   echo "  6) Awin"
   read -rp "2. Escolha a loja (1-6 ou nome): " LOJA_RAW
-fi
-LOJA=$(normalize_store "$LOJA_RAW") || {
-  echo "❌ Loja inválida: '$LOJA_RAW'. Escolha entre as 6 lojas oficiais." >&2
-  exit 1
-}
 
-if [[ "$BATCH_MODE" == "0" ]]; then
   echo ""
   echo "Categorias oficiais:"
   echo "  1) Casa e Cozinha"
@@ -489,13 +537,7 @@ if [[ "$BATCH_MODE" == "0" ]]; then
   echo "  8) Papelaria e Livros"
   echo "  9) Mercado e Alimentos"
   read -rp "3. Escolha a categoria (1-9 ou nome): " CAT_RAW
-fi
-CATEGORIA=$(normalize_category "$CAT_RAW") || {
-  echo "❌ Categoria inválida: '$CAT_RAW'. Escolha entre as 9 categorias oficiais." >&2
-  exit 1
-}
 
-if [[ "$BATCH_MODE" == "0" ]]; then
   echo ""
   echo "Exemplos de tags:"
   echo "  Produto  : tenis, smartphone, air-fryer, fone-bluetooth, smartwatch, ssd, monitor, cafeteira, parafusadeira, mochila"
@@ -504,29 +546,106 @@ if [[ "$BATCH_MODE" == "0" ]]; then
   read -rp "4. Tags separadas por vírgula (2 a 4 tags): " TAGS_RAW
 fi
 
-TAGS_YAML=$(python3 -c '
-import sys, unicodedata, re
+# Normalização única em Python (slug, loja, categoria e tags)
+NORM_OUT=$(python3 - "$TITULO" "$SLUG_RAW" "$LOJA_RAW" "$CAT_RAW" "$TAGS_RAW" <<'PYEOF'
+import re
+import sys
+import unicodedata
 
-forbidden = {
+titulo, slug_raw, loja_raw, cat_raw, tags_raw = sys.argv[1:6]
+
+def ascii_low(s: str) -> str:
+    return unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode("ascii").strip().lower()
+
+def to_slug(s: str) -> str:
+    norm = unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode("ascii").lower()
+    slug = re.sub(r"[^a-z0-9]+", "-", norm).strip("-")
+    if len(slug) > 80:
+        slug = slug[:80].rsplit("-", 1)[0].strip("-")
+    return slug
+
+slug = to_slug(slug_raw) if slug_raw.strip() else to_slug(titulo)
+if not slug or not re.match(r"^[a-z0-9]+(?:-[a-z0-9]+)*$", slug):
+    print("❌ Não foi possível gerar um slug válido.", file=sys.stderr)
+    sys.exit(1)
+
+store_key = re.sub(r"[^a-z0-9]+", "", ascii_low(loja_raw))
+stores = {
+    "1": "Amazon", "amazon": "Amazon",
+    "2": "Mercado Livre", "mercadolivre": "Mercado Livre", "ml": "Mercado Livre",
+    "3": "Shopee", "shopee": "Shopee",
+    "4": "AliExpress", "aliexpress": "AliExpress",
+    "5": "Magalu", "magalu": "Magalu", "magazine": "Magalu", "magazineluiza": "Magalu",
+    "6": "Awin", "awin": "Awin",
+}
+loja = stores.get(store_key)
+if not loja:
+    print(f"❌ Loja inválida: '{loja_raw}'. Escolha entre as 6 lojas oficiais.", file=sys.stderr)
+    sys.exit(1)
+
+cat_key = re.sub(r"[^a-z0-9]+", "", ascii_low(cat_raw))
+categories = {
+    "1": "Casa e Cozinha", "casaecozinha": "Casa e Cozinha", "casa": "Casa e Cozinha",
+    "2": "Celulares e Eletrônicos", "celulareseeletronicos": "Celulares e Eletrônicos",
+    "celulares": "Celulares e Eletrônicos", "eletronicos": "Celulares e Eletrônicos",
+    "3": "Informática e Gamer", "informaticaegamer": "Informática e Gamer",
+    "informatica": "Informática e Gamer", "gamer": "Informática e Gamer",
+    "4": "Ferramentas e Automotivo", "ferramentaseautomotivo": "Ferramentas e Automotivo",
+    "ferramentas": "Ferramentas e Automotivo", "automotivo": "Ferramentas e Automotivo",
+    "5": "Beleza e Cuidados Pessoais", "belezaecuidadospessoais": "Beleza e Cuidados Pessoais",
+    "beleza": "Beleza e Cuidados Pessoais",
+    "6": "Moda e Vestuário", "modaevestuario": "Moda e Vestuário", "moda": "Moda e Vestuário",
+    "7": "Esporte e Saúde", "esporteesaude": "Esporte e Saúde",
+    "esporte": "Esporte e Saúde", "saude": "Esporte e Saúde",
+    "8": "Papelaria e Livros", "papelariaelivros": "Papelaria e Livros",
+    "papelaria": "Papelaria e Livros", "livros": "Papelaria e Livros",
+    "9": "Mercado e Alimentos", "mercadoealimentos": "Mercado e Alimentos",
+    "mercado": "Mercado e Alimentos", "alimentos": "Mercado e Alimentos",
+}
+categoria = categories.get(cat_key)
+if not categoria:
+    print(f"❌ Categoria inválida: '{cat_raw}'. Escolha entre as 9 categorias oficiais.", file=sys.stderr)
+    sys.exit(1)
+
+forbidden_tags = {
     "casa-e-cozinha", "celulares-e-eletronicos", "informatica-e-gamer",
     "ferramentas-e-automotivo", "beleza-e-cuidados-pessoais",
     "moda-e-vestuario", "esporte-e-saude", "papelaria-e-livros", "mercado-e-alimentos",
     "amazon", "mercado-livre", "shopee", "aliexpress", "magalu", "awin"
 }
-
-raw = sys.argv[1].strip() or "custo-beneficio, dia-a-dia"
+raw = tags_raw.strip() or "custo-beneficio, dia-a-dia"
 items = []
 for part in raw.split(","):
-    t = unicodedata.normalize("NFKD", part).encode("ascii", "ignore").decode("ascii")
-    t = re.sub(r"[^a-zA-Z0-9]+", "-", t).strip("-").lower()
-    if t and t not in forbidden and t not in items:
+    t = to_slug(part)
+    if t and t not in forbidden_tags and t not in items:
         items.append(t)
-
 if not items:
     items = ["custo-beneficio", "dia-a-dia"]
+tags_yaml = ", ".join(f'"{x}"' for x in items)
 
-print(", ".join(f"\"{x}\"" for x in items))
-' "$TAGS_RAW")
+print(slug)
+print(loja)
+print(categoria)
+print(tags_yaml)
+PYEOF
+)
+
+mapfile -t NORM_LINES <<< "$NORM_OUT"
+SLUG="${NORM_LINES[0]}"
+LOJA="${NORM_LINES[1]}"
+CATEGORIA="${NORM_LINES[2]}"
+TAGS_YAML="${NORM_LINES[3]}"
+
+if [[ ! "$SLUG" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
+  echo "❌ Slug inválido detectado: '$SLUG'." >&2
+  exit 1
+fi
+
+DEST_DIR="$BASE_DIR/$SLUG"
+if [[ -e "$DEST_DIR" ]]; then
+  echo "❌ Já existe uma oferta em '$DEST_DIR'." >&2
+  exit 1
+fi
 
 if [[ "$BATCH_MODE" == "0" ]]; then
   echo ""
@@ -563,8 +682,9 @@ if [[ "$BATCH_MODE" == "0" ]]; then
 fi
 LINK=$(trim "$LINK_RAW")
 require_non_empty "Link de afiliado" "$LINK"
+validate_safe_public_url "Link de afiliado" "$LINK"
 if [[ ! "$LINK" =~ ^https?://[^/[:space:]]+/[^[:space:]]+$ ]]; then
-  echo "❌ O link de afiliado deve ser uma URL válida sem espaços e com caminho/parâmetros." >&2
+  echo "❌ O link de afiliado deve apontar para uma página de produto e não apenas para a home." >&2
   exit 1
 fi
 
@@ -603,7 +723,8 @@ if [[ "$BATCH_MODE" == "0" ]]; then
   echo "==> Processando e validando imagem..."
 fi
 
-if [[ "$IMAGEM_SRC" =~ ^https?://[^/[:space:]]+ ]]; then
+if [[ "$IMAGEM_SRC" =~ ^https?:// ]]; then
+  validate_safe_public_url "Imagem" "$IMAGEM_SRC"
   curl -fsSL \
     --proto '=http,https' \
     --proto-redir '=http,https' \
@@ -688,7 +809,9 @@ ISO_DATE=$(date -Iseconds)
 
 python3 - "$TEMP_DIR/index.md" "$TITULO" "$ISO_DATE" "$LOJA" "$CATEGORIA" \
   "$TAGS_YAML" "$PRECO_DE" "$PRECO_POR" "$CUPOM" "$LINK" "$PROD_ID" "$SYNC_PRECO" <<'PYEOF'
+import re
 import sys
+import unicodedata
 from pathlib import Path
 
 out_path = Path(sys.argv[1])
@@ -696,7 +819,9 @@ titulo, iso_date, loja, categoria, tags_yaml, preco_de, preco_por, cupom, link, 
 
 
 def esc(val: str) -> str:
-    cleaned = val.replace("\r", " ").replace("\n", " ").strip()
+    cleaned = re.sub(r"[\r\n\t]+", " ", val or "")
+    cleaned = "".join(ch for ch in cleaned if unicodedata.category(ch)[0] != "C")
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
     return cleaned.replace("\\", "\\\\").replace('"', '\\"')
 
 
@@ -743,8 +868,13 @@ out_path.write_text(content, encoding="utf-8")
 PYEOF
 
 if [[ -f "scripts/gerar-corpo-oferta.py" ]]; then
-  if ! python3 scripts/gerar-corpo-oferta.py --target-file "$TEMP_DIR/index.md"; then
-    echo "⚠️  Falha ao gerar corpo editorial com IA; aplicando fallback local..." >&2
+  BODY_CMD=(python3 scripts/gerar-corpo-oferta.py --target-file "$TEMP_DIR/index.md")
+  if [[ "$NO_AI" == "1" || -z "${GEMINI_API_KEY:-}" ]]; then
+    BODY_CMD+=(--no-ai)
+  fi
+
+  if ! "${BODY_CMD[@]}"; then
+    echo "⚠️  Falha ao gerar corpo editorial; aplicando fallback local..." >&2
     python3 scripts/gerar-corpo-oferta.py --target-file "$TEMP_DIR/index.md" --no-ai
   fi
 fi

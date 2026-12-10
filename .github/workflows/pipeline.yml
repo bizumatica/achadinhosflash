@@ -34,6 +34,7 @@ jobs:
 
     steps:
       - name: Checkout com submódulos
+        id: checkout
         uses: actions/checkout@v4
         with:
           submodules: recursive
@@ -68,13 +69,15 @@ jobs:
       - name: Validar build estático e SEO
         run: ./scripts/validar-build.sh --strict --clean
 
-      - name: Publicar no Telegram e preparar fila social
+      - name: Publicar no Telegram
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           python3 scripts/postar-telegram.py --start-hour 7 --end-hour 21 --min-interval-minutes 45 --limit 1
-          python3 scripts/preparar-social.py
+
+      - name: Preparar fila social
+        run: python3 scripts/preparar-social.py
 
       - name: Instalar ffmpeg para vídeos sociais (com fallback)
         env:
@@ -135,18 +138,32 @@ jobs:
           exit "$SOCIAL_ERR"
 
       - name: Persistir estado e preços atualizados
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         run: |
+          TARGET_BRANCH="${GITHUB_REF_NAME:-main}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add content/ofertas data/publicacoes-estado.json data/social-queue.json
+
+          for path in content/ofertas data/publicacoes-estado.json data/social-queue.json; do
+            [[ -e "$path" ]] && git add "$path"
+          done
+
           if ! git diff --staged --quiet; then
             git commit -m "chore: atualiza precos e estado de publicacoes [skip ci]"
+            PUSHED=0
             for tentativa in 1 2 3; do
-              if git pull --rebase origin "${GITHUB_REF_NAME}" && git push origin "${GITHUB_REF_NAME}"; then
+              if git pull --rebase --autostash origin "$TARGET_BRANCH" && git push origin "$TARGET_BRANCH"; then
+                PUSHED=1
                 break
               fi
               echo "⚠️ Conflito/falha no push (tentativa $tentativa); tentando novamente..." >&2
               git rebase --abort >/dev/null 2>&1 || true
               sleep 3
             done
+            if [[ "$PUSHED" -ne 1 ]]; then
+              echo "❌ Falha definitiva ao persistir estado no GitHub. Verifique Settings > Actions > Workflow permissions (Read and write) ou regras de proteção da branch ${TARGET_BRANCH}." >&2
+              exit 1
+            fi
+          else
+            echo "[INFO] Nenhuma alteração de estado ou preço para persistir."
           fi

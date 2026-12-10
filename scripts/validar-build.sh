@@ -5,7 +5,8 @@
 #            1) Sincronização opcional de preços (--sync-prices)
 #            2) Auditoria estrita de front matter e taxonomias (nova-oferta.sh --check)
 #            3) Build Hugo (--strict respeitado sem fallback silencioso)
-#            4) Auditoria de JSON-LD (Product/Offer), metadados SEO e coerência de preços
+#            4) Auditoria de JSON-LD (Product/Offer), SEO, canonical, coerência
+#               de preços e ausência de shortcodes/placeholders vazados no HTML
 # ==============================================================================
 
 set -euo pipefail
@@ -45,7 +46,8 @@ build_site() {
 }
 
 validate_json_ld() {
-  python3 - "$PUBLIC_DIR" "$OFERTAS_DIR" "$CONTENT_OFERTAS_DIR" <<'PYEOF'
+  local strict_flag="$1"
+  python3 - "$PUBLIC_DIR" "$OFERTAS_DIR" "$CONTENT_OFERTAS_DIR" "$strict_flag" <<'PYEOF'
 import datetime as dt
 import json
 import re
@@ -55,6 +57,7 @@ from pathlib import Path
 public_dir = Path(sys.argv[1])
 ofertas_dir = Path(sys.argv[2])
 content_ofertas_dir = Path(sys.argv[3])
+strict_mode = sys.argv[4] == "1"
 
 FRONTMATTER_RE = re.compile(r"\A---\s*\r?\n(.*?)\r?\n---(?:\r?\n|$)", re.S)
 BRL_PRICE_RE = re.compile(r"^R\$\s*(0|[1-9]\d{0,2}(?:\.\d{3})*),(\d{2})$")
@@ -64,9 +67,26 @@ SCRIPT_LD_RE = re.compile(
     re.S | re.I,
 )
 TITLE_TAG_RE = re.compile(r"<title\b[^>]*>(.*?)</title>", re.S | re.I)
+META_DESC_RE = re.compile(
+    r'<meta\b[^>]*name=["\']?description["\']?[^>]*content=["\']([^"\']+)["\']',
+    re.I,
+)
+CANONICAL_RE = re.compile(
+    r"""<link\b[^>]*rel=["']?canonical["']?[^>]*href=["']?([^"'\s>]+)["']?""",
+    re.I,
+)
 NOINDEX_RE = re.compile(
     r'<meta\b[^>]*name=["\']?robots["\']?[^>]*content=["\'][^"\']*noindex',
     re.I,
+)
+UNRENDERED_SHORTCODE_RE = re.compile(r"\{\{[<%]\s*[\w/-]+")
+LEAKED_PLACEHOLDERS = (
+    "Resumo editorial em 1 ou 2 frases diretas",
+    "Destaque principal do produto frente aos concorrentes",
+    "Explique em 1 linha o diferencial técnico",
+    "Informe se há frete grátis",
+    "Registre qualquer detalhe crítico antes da compra",
+    "Observação honesta de curadoria",
 )
 
 
@@ -91,7 +111,18 @@ def clean_scalar(raw: str) -> str:
 
 def get_fm_scalar(fm: str, key: str) -> str:
     m = re.search(rf"(?mi)^{re.escape(key)}:\s*(.+)$", fm)
-    return clean_scalar(m.group(1)) if m else ""
+    if not m:
+        return ""
+    first = m.group(1).strip()
+    if first in (">-", ">", "|-", "|"):
+        m_block = re.search(
+            rf"(?ms)^{re.escape(key)}:\s*[>|]-?\s*\r?\n((?:[ \t]+.*\r?\n?)+)",
+            fm,
+        )
+        if m_block:
+            return " ".join(ln.strip() for ln in m_block.group(1).splitlines() if ln.strip())
+        return ""
+    return clean_scalar(first)
 
 
 def brl_to_cents(raw: str) -> int:
@@ -145,6 +176,14 @@ def get_active_offers_meta() -> dict[str, dict]:
         if cents <= 0:
             fail(f"'preco_por' inválido ou zerado em {index_md}: {preco_raw!r}")
 
+        preco_de_raw = get_fm_scalar(fm, "preco_de")
+        if preco_de_raw:
+            de_cents = brl_to_cents(preco_de_raw)
+            if de_cents <= cents:
+                fail(
+                    f"'preco_de' ({preco_de_raw!r}) deve ser maior que 'preco_por' ({preco_raw!r}) em {index_md}"
+                )
+
         verif_raw = get_fm_scalar(fm, "preco_verificado_em")
         if verif_raw:
             try:
@@ -181,11 +220,13 @@ def get_target_htmls(active_slugs: set[str]) -> tuple[list[Path], bool]:
 
     for d in generated_dirs:
         if d.name not in active_slugs:
-            print(
-                f"⚠️  Aviso: diretório órfão detectado em public/ofertas/{d.name}/ "
-                f"(rode com --clean para limpar artefatos antigos).",
-                file=sys.stderr,
+            msg = (
+                f"diretório órfão detectado em public/ofertas/{d.name}/ "
+                f"(rode com --clean para limpar artefatos antigos)."
             )
+            if strict_mode:
+                fail(msg)
+            print(f"⚠️  Aviso: {msg}", file=sys.stderr)
 
     files = [d / "index.html" for d in generated_dirs if d.name in active_slugs]
     if active_slugs and not files:
@@ -217,6 +258,13 @@ def validate_product(item: dict, target_label: str, expected_meta: dict | None) 
     name = str(item.get("name", "")).strip()
     if not name:
         fail(f"Product sem 'name' em {target_label}")
+
+    image = item.get("image")
+    has_image = (isinstance(image, str) and bool(image.strip())) or (
+        isinstance(image, list) and any(isinstance(i, str) and i.strip() for i in image)
+    )
+    if not has_image:
+        fail(f"Product sem 'image' no JSON-LD em {target_label}")
 
     offer = item.get("offers", {})
     if isinstance(offer, list):
@@ -257,8 +305,22 @@ def validate_page(target_path: Path, require_product: bool, expected_meta: dict 
     if not title_match or not re.sub(r"<[^>]+>", "", title_match.group(1)).strip():
         fail(f"Tag <title> ausente ou vazia em {label}")
 
-    if require_product and NOINDEX_RE.search(html_text):
-        fail(f"Meta robots 'noindex' detectada em oferta publicada: {label}")
+    if UNRENDERED_SHORTCODE_RE.search(html_text):
+        fail(f"Shortcode não renderizado detectado no HTML de {label}")
+
+    for placeholder in LEAKED_PLACEHOLDERS:
+        if placeholder in html_text:
+            fail(f"Texto placeholder residual detectado no HTML de {label}: {placeholder!r}")
+
+    if require_product:
+        if NOINDEX_RE.search(html_text):
+            fail(f"Meta robots 'noindex' detectada em oferta publicada: {label}")
+        desc_m = META_DESC_RE.search(html_text)
+        if not desc_m or not desc_m.group(1).strip():
+            fail(f"Meta description ausente ou vazia em {label}")
+        canon_m = CANONICAL_RE.search(html_text)
+        if not canon_m or not re.match(r"^https?://[^/\s]+", canon_m.group(1).strip()):
+            fail(f"Link canonical ausente ou inválido em {label}")
 
     raw_blocks = SCRIPT_LD_RE.findall(html_text)
     if not raw_blocks:
@@ -352,7 +414,7 @@ main() {
     exit 1
   fi
 
-  validate_json_ld
+  validate_json_ld "$strict_mode"
 }
 
 main "$@"
