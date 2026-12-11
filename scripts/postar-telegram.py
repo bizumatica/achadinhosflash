@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Publica ofertas elegíveis do Hugo no Telegram com janela diária, cadência e 1 alerta de queda (v2)."""
+"""Publica ofertas elegíveis do Hugo no Telegram com janela diária, cadência dinâmica e 1 alerta de queda."""
 
 from __future__ import annotations
 
@@ -25,6 +25,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 CAPTION_LIMIT = 1024
 MAX_TELEGRAM_PHOTO_BYTES = 10 * 1024 * 1024  # 10 MB (limite oficial Telegram sendPhoto)
+RUNNER_JITTER_GRACE_MINUTES = 3
+WINDOW_END_SAFETY_MINUTES = 15
 IMAGE_EXTENSIONS = (".webp", ".jpg", ".jpeg", ".png", ".avif")
 PREFERRED_IMAGE_EXTENSIONS = IMAGE_EXTENSIONS[:-1]
 MIME_TYPES = {
@@ -63,7 +65,7 @@ def parse_hour_bound(value: int, flag: str) -> int:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Envia ofertas para o Telegram com janela diária, intervalo mínimo e 1 alerta de queda."
+        description="Envia ofertas para o Telegram com janela diária, cadência dinâmica e 1 alerta de queda."
     )
     parser.add_argument(
         "--content-dir",
@@ -111,8 +113,19 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--min-interval-minutes",
         type=int,
-        default=45,
-        help="Intervalo mínimo em minutos entre publicações no canal (padrão: 45).",
+        default=35,
+        help="Intervalo mínimo em minutos entre publicações no canal (padrão: 35).",
+    )
+    parser.add_argument(
+        "--max-interval-minutes",
+        type=int,
+        default=120,
+        help="Intervalo máximo em minutos usado quando --dynamic-pacing está ativo (padrão: 120).",
+    )
+    parser.add_argument(
+        "--dynamic-pacing",
+        action="store_true",
+        help="Ajusta o intervalo dinamicamente dividindo o tempo restante da janela pelo tamanho da fila.",
     )
     parser.add_argument(
         "--min-drop-percent",
@@ -173,7 +186,6 @@ def _strip_unquoted_comment(raw_val: str) -> str:
             if ch == quote:
                 return val[1:idx]
         return val.strip(quote)
-    # Remove comentário inline fora de aspas (ex.: false # prod)
     return re.split(r"\s+#", val, maxsplit=1)[0].strip()
 
 
@@ -196,7 +208,6 @@ def extract_frontmatter(markdown_text: str) -> dict[str, Any]:
     sep = ":" if delimiter == "---" else "="
     data: dict[str, Any] = {}
     for raw_line in lines[1:end_idx]:
-        # Ignora linhas indentadas de listas/objetos aninhados para não sobrescrever chaves de topo
         if raw_line.startswith((" ", "\t")):
             continue
         line = raw_line.strip()
@@ -242,7 +253,6 @@ def parse_price_to_cents(value: Any) -> int | None:
     elif "," in cleaned:
         cleaned = cleaned.replace(",", ".")
     elif "." in cleaned:
-        # Se termina com .XX (1 ou 2 dígitos), trata como decimal; senão trata pontos como milhar (ex: 1.299)
         if re.search(r"\.\d{1,2}$", cleaned):
             last_dot = cleaned.rfind(".")
             int_part = cleaned[:last_dot].replace(".", "")
@@ -450,6 +460,44 @@ def is_within_daily_window(local_now: datetime, start_hour: int, end_hour: int) 
     if start_minutes < end_minutes:
         return start_minutes <= current_minutes < end_minutes
     return current_minutes >= start_minutes or current_minutes < end_minutes
+
+
+def remaining_window_minutes(local_now: datetime, start_hour: int, end_hour: int) -> float:
+    current_minutes = local_now.hour * 60 + local_now.minute + (local_now.second / 60.0)
+    if start_hour == end_hour:
+        return 24 * 60.0
+    start_minutes = start_hour * 60.0
+    end_minutes = end_hour * 60.0
+    if start_minutes < end_minutes:
+        return max(0.0, end_minutes - current_minutes)
+    if current_minutes >= start_minutes:
+        return (24 * 60.0 - current_minutes) + end_minutes
+    return max(0.0, end_minutes - current_minutes)
+
+
+def compute_effective_interval_minutes(
+    local_now: datetime,
+    start_hour: int,
+    end_hour: int,
+    queue_size: int,
+    min_minutes: int,
+    max_minutes: int,
+    dynamic: bool,
+) -> tuple[int, str]:
+    if not dynamic or queue_size <= 0:
+        return min_minutes, f"fixo={min_minutes}min"
+
+    rem_min = remaining_window_minutes(local_now, start_hour, end_hour)
+    usable_min = max(0.0, rem_min - WINDOW_END_SAFETY_MINUTES)
+    if queue_size == 1 or usable_min <= min_minutes:
+        return min_minutes, f"dinamico={min_minutes}min (fila={queue_size}, restante={rem_min:.0f}min)"
+
+    raw_slot = math.floor(usable_min / queue_size)
+    effective = max(min_minutes, min(max_minutes, raw_slot))
+    return (
+        effective,
+        f"dinamico={effective}min (fila={queue_size}, restante={rem_min:.0f}min, slot_bruto={raw_slot}min)",
+    )
 
 
 def _format_link_line(label: str, url: str, icon: str = "🔗") -> str:
@@ -700,20 +748,25 @@ def _record_publication(
 ) -> None:
     slug = offer["slug"]
     if prev_slug and prev_slug != slug:
-        state_offers.pop(prev_slug, None)
+        entry = dict(state_offers.pop(prev_slug))
+    else:
+        entry = dict(state_offers.get(slug) or {})
 
     already_alerted = bool(prev_state and parse_bool(prev_state.get("price_drop_alert_sent")))
     is_drop = reason.startswith("queda_preco")
 
-    state_offers[slug] = {
-        "produto_id": offer["produto_id"],
-        "telegram_posted_at": posted_at_iso,
-        "telegram_message_id": message_id,
-        "last_posted_price_cents": offer["price_cents"],
-        "price_drop_alert_sent": already_alerted or is_drop,
-        "last_url": offer["primary_url"],
-        "site_url": offer["site_url"],
-    }
+    entry.update(
+        {
+            "produto_id": offer["produto_id"],
+            "telegram_posted_at": posted_at_iso,
+            "telegram_message_id": message_id,
+            "last_posted_price_cents": offer["price_cents"],
+            "price_drop_alert_sent": already_alerted or is_drop,
+            "last_url": offer["primary_url"],
+            "site_url": offer["site_url"],
+        }
+    )
+    state_offers[slug] = entry
     state["meta"]["last_posted_at"] = posted_at_iso
     try:
         save_state(state_path, state)
@@ -735,8 +788,11 @@ def main() -> int:
     if args.limit < 0:
         print("Erro: --limit não pode ser negativo.", file=sys.stderr)
         return 1
-    if args.min_interval_minutes < 0:
-        print("Erro: --min-interval-minutes não pode ser negativo.", file=sys.stderr)
+    if args.min_interval_minutes < 0 or args.max_interval_minutes < 0:
+        print("Erro: --min-interval-minutes e --max-interval-minutes não podem ser negativos.", file=sys.stderr)
+        return 1
+    if args.max_interval_minutes < args.min_interval_minutes:
+        print("Erro: --max-interval-minutes não pode ser menor que --min-interval-minutes.", file=sys.stderr)
         return 1
     if not math.isfinite(args.min_drop_percent) or args.min_drop_percent < 0:
         print("Erro: --min-drop-percent deve ser um número finito >= 0.", file=sys.stderr)
@@ -777,19 +833,6 @@ def main() -> int:
             )
             return 0
 
-        if not args.ignore_schedule and args.min_interval_minutes > 0:
-            last_post = get_last_global_post_time(state)
-            if last_post is not None:
-                elapsed = now_utc - last_post
-                min_delta = timedelta(minutes=args.min_interval_minutes)
-                if elapsed < min_delta:
-                    wait_min = max(1, math.ceil((min_delta - elapsed).total_seconds() / 60))
-                    print(
-                        f"Intervalo mínimo ({args.min_interval_minutes} min) ainda não atingido "
-                        f"(aguarde ~{wait_min} min). Nenhum envio realizado."
-                    )
-                    return 0
-
         state_offers: dict[str, Any] = state["offers"]
         eligible_queue: list[tuple[dict[str, Any], str | None, dict[str, Any] | None, str]] = []
         for offer in offers:
@@ -803,11 +846,35 @@ def main() -> int:
             print("Concluído. Envios processados: 0 (sem novas ofertas ou quedas elegíveis).")
             return 0
 
+        effective_interval, pacing_info = compute_effective_interval_minutes(
+            local_now=now_local,
+            start_hour=start_hour,
+            end_hour=end_hour,
+            queue_size=len(eligible_queue),
+            min_minutes=args.min_interval_minutes,
+            max_minutes=args.max_interval_minutes,
+            dynamic=args.dynamic_pacing,
+        )
+
+        if not args.ignore_schedule and effective_interval > 0:
+            last_post = get_last_global_post_time(state)
+            if last_post is not None:
+                elapsed = now_utc - last_post
+                grace = timedelta(minutes=RUNNER_JITTER_GRACE_MINUTES if args.dynamic_pacing else 0)
+                min_delta = max(timedelta(0), timedelta(minutes=effective_interval) - grace)
+                if elapsed < min_delta:
+                    wait_min = max(1, math.ceil((min_delta - elapsed).total_seconds() / 60))
+                    print(
+                        f"Intervalo alvo ({pacing_info}) ainda não atingido "
+                        f"(aguarde ~{wait_min} min). Nenhum envio realizado."
+                    )
+                    return 0
+
         sent_count = 0
         for offer, prev_slug, prev, reason in eligible_queue[: args.limit]:
             slug = offer["slug"]
             if args.dry_run:
-                print(f"[DRY-RUN] slug={slug} motivo={reason} url={offer['primary_url']}")
+                print(f"[DRY-RUN] slug={slug} motivo={reason} cadencia=[{pacing_info}] url={offer['primary_url']}")
                 print(build_caption(offer, reason))
                 print("-" * 40)
                 sent_count += 1
@@ -831,13 +898,13 @@ def main() -> int:
                 print(f"[ERRO] Falha ao processar '{slug}': {exc}", file=sys.stderr)
                 return 1
 
-            print(f"[OK] slug={slug} message_id={message_id} motivo={reason}")
+            print(f"[OK] slug={slug} message_id={message_id} motivo={reason} cadencia=[{pacing_info}]")
             sent_count += 1
 
     print(
         f"Concluído. Envios processados: {sent_count} "
         f"(restantes na fila: {max(0, len(eligible_queue) - sent_count)}, "
-        f"janela: {start_hour:02d}h–{end_hour:02d}h)"
+        f"janela: {start_hour:02d}h–{end_hour:02d}h, {pacing_info})"
     )
     return 0
 

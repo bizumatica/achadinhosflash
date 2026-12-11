@@ -75,7 +75,13 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
-          python3 scripts/postar-telegram.py --start-hour 7 --end-hour 21 --min-interval-minutes 45 --limit 1
+          python3 scripts/postar-telegram.py \
+            --start-hour 7 \
+            --end-hour 21 \
+            --min-interval-minutes 35 \
+            --max-interval-minutes 120 \
+            --dynamic-pacing \
+            --limit 1
 
       - name: Preparar fila social
         run: python3 scripts/preparar-social.py
