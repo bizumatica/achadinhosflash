@@ -70,3 +70,4 @@ Desktop.ini
 *.sublime-project
 *.sublime-workspacedados-oferta.txt
 dados-oferta.txt
+__pycache__/
