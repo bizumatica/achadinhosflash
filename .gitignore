@@ -32,6 +32,7 @@ temp/
 *.log
 *.lock
 titulos.txt
+arvore.txt
 
 # ==========================================
 # GO MODULES & BINÁRIOS (HUGO MODULES)
